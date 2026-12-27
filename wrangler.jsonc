@@ -1,7 +1,16 @@
 {
   "name": "vente-360",
   "compatibility_date": "2026-12-27",
+  "main": "worker.js",
   "assets": {
-    "directory": "./"
-  }
+    "directory": "./",
+    "binding": "ASSETS"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "vente360-db",
+      "database_id": "988d1833-8d33-4db0-a1a4-c9dca08f90ae"
+    }
+  ]
 }
