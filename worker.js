@@ -202,7 +202,7 @@ export default {
   console.error("Erreur création administrateur :", error);
   return json({ erreur: "Initialisation impossible" }, 500);
 }
-      }
+      
     }
 
     return json({ erreur: "Route introuvable" }, 404);
