@@ -198,8 +198,10 @@ export default {
           message: "Compte administrateur créé"
         }, 201);
 
-      } catch {
-        return json({ erreur: "Initialisation impossible" }, 500);
+     } catch (error) {
+  console.error("Erreur création administrateur :", error);
+  return json({ erreur: "Initialisation impossible" }, 500);
+}
       }
     }
 
