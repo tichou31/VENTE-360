@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VENTE 360 — Connexion</title>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:#f4f2fa;color:#19233e;font:15px system-ui,sans-serif}
+.card{width:100%;max-width:440px;background:#fff;border:1px solid #e6e2ef;border-radius:20px;box-shadow:0 12px 40px #23143e12;overflow:hidden}
+.brand{padding:30px 24px;text-align:center;background:linear-gradient(150deg,#111936,#2b154f);color:#fff}.brand strong{font-size:30px;letter-spacing:-.7px}.brand strong span{color:#c19aff}.brand p{margin:6px 0 0;color:#d9c9f5;font-size:13px}
+main{padding:28px 30px 30px}h1{font-size:23px;margin:0 0 24px}label{display:block;font-weight:650;margin:15px 0 7px}input{width:100%;font:inherit;padding:12px;border:1px solid #d5d3e2;border-radius:8px;color:#19233e;background:white}input:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid #b69aff;outline-offset:3px}
+.password{position:relative}.password input{padding-right:92px}.show{position:absolute;right:4px;top:4px;border:0;background:#f1edf9;color:#6531b7;border-radius:6px;padding:8px;font:inherit;font-size:12px;cursor:pointer}
+.submit{display:block;width:100%;margin-top:24px;padding:13px;background:#7035d8;border:0;border-radius:8px;color:white;font:inherit;font-weight:700;cursor:pointer}.submit:disabled{opacity:.6;cursor:wait}#message{font-size:14px;color:#9b2844;line-height:1.5;margin:14px 0 0;min-height:1em}.note{font-size:12px;color:#66677b;text-align:center;margin:15px 0 0}.note a{color:#6531b7}
+</style>
+</head>
+<body>
+<div class="card">
+  <header class="brand"><strong>VENTE <span>360</span></strong><p>Votre commerce, une vision à 360°.</p></header>
+  <main>
+    <h1>Connexion</h1>
+    <form id="loginForm">
+      <label for="email">Adresse e-mail</label>
+      <input id="email" type="email" autocomplete="username" maxlength="254" required>
+      <label for="password">Mot de passe</label>
+      <div class="password"><input id="password" type="password" autocomplete="current-password" maxlength="128" required><button class="show" id="show" type="button" aria-pressed="false">Afficher</button></div>
+      <button class="submit" id="submit" type="submit">Se connecter</button>
+    </form>
+    <p id="message" role="status" aria-live="polite"></p>
+    <p class="note">Environnement de test · V0.7</p>
+    <p class="note" id="setup" hidden><a href="/setup-admin.html">Créer le premier administrateur</a></p>
+  </main>
+</div>
+<script>
+const form = document.getElementById("loginForm"), message = document.getElementById("message");
+const password = document.getElementById("password"), submit = document.getElementById("submit");
+const show = document.getElementById("show");
+show.addEventListener("click", () => {
+  const visible = password.type === "password";
+  password.type = visible ? "text" : "password";
+  show.textContent = visible ? "Masquer" : "Afficher";
+  show.setAttribute("aria-pressed", String(visible));
+});
+form.addEventListener("submit", async event => {
+  event.preventDefault();
+  submit.disabled = true;
+  message.textContent = "Connexion en cours…";
+  try {
+    const response = await fetch("/api/auth/login", {
+      method: "POST", credentials: "same-origin", cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: document.getElementById("email").value, password: password.value })
+    });
+    const data = await response.json();
+    if (!response.ok) { message.textContent = data.erreur || "Connexion impossible."; return; }
+    password.value = "";
+    location.replace("/");
+  } catch { message.textContent = "Impossible de contacter le serveur. Réessayez."; }
+  finally { password.value = ""; password.type = "password"; show.textContent = "Afficher"; show.setAttribute("aria-pressed", "false"); submit.disabled = false; }
+});
+fetch("/api/auth/setup-status", { cache: "no-store" }).then(r => r.ok ? r.json() : null).then(data => {
+  if (data && !data.administrateur_existant && data.initialisation_configuree) document.getElementById("setup").hidden = false;
+}).catch(() => {});
+</script>
+</body>
+</html>
