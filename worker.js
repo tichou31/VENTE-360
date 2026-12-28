@@ -68,7 +68,7 @@ async function hashPassword(password, pepper) {
 }
 
 async function verifyPassword(password, pepper, stored) {
-  const match = /^pbkdf2_sha256_hmac_v1\$100000\$([0-9a-f]{32})\$([0-9a-f]{64})$/.exec(stored || "");
+  const match = /^pbkdf2_sha256_hmac_v1\$100000\$([0-9a-f]{32})\$([0-9a-f]{64})$/.exec(typeof stored === "string" && stored.startsWith("temporary$") ? stored.slice(10) : stored || "");
   const salt = match ? Uint8Array.from(match[1].match(/../g), b => parseInt(b, 16)) : new Uint8Array(16);
   const mac = await passwordMac(password, pepper, salt);
   const expected = match ? match[2] : "0".repeat(64);
@@ -114,7 +114,9 @@ export default {
       return json({ erreur: "Origine refusée" }, 403);
     }
     if (path === "/api/auth/login" || path === "/api/auth/session" ||
-        path === "/api/auth/logout" || path === "/api/auth/collaborateurs") {
+        path === "/api/auth/logout" || path === "/api/auth/collaborateurs" ||
+        path === "/api/auth/collaborateurs/creer" || path === "/api/auth/collaborateurs/modifier" ||
+        path === "/api/auth/collaborateurs/reinitialiser" || path === "/api/auth/changer-mot-de-passe") {
       try { return await authRoute(request, env, path); }
       catch (error) {
         console.error("VENTE 360 : service authentification indisponible", error?.name || "Error");
@@ -292,7 +294,7 @@ const PAGE_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "no-referrer",
-  "Content-Security-Policy": "default-src 'none'; script-src 'sha256-F3sjGkxJ/cuC0XP1dOEMpL2KcrYw6EaJuFW4CRtatwM=' 'sha256-waNOyrp0JQIxeT0rrRhawenhiyjvsz+irWzYVOGyLpk=' 'sha256-5TBFh9/w/cLjeVRjiGG4OBX8MJM0J9Im+gV3VF+np8I=' 'sha256-1Dwv036fviRqoLeexirn0hrc65PLbV/dOOzUjoRzHhw='; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'",
+  "Content-Security-Policy": "default-src 'none'; script-src 'sha256-55nF4KmrrlZaPunFXYmrjxNofjlbyLJCCDgqtQALUrg=' 'sha256-Rp9pCUg0XattoW3ROnQShnAWqDhvUQvZEqpgaRTw96E=' 'sha256-5TBFh9/w/cLjeVRjiGG4OBX8MJM0J9Im+gV3VF+np8I=' 'sha256-+rS+xezQSt2kFeKFdeYXZA1S6dQ1eJWFgnaRmB/Ki+E=' 'sha256-oq5JJ9rvagmP7ZlGOw9sFVx4kuggEU+8w/odrbw1s+k='; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'",
   "Permissions-Policy": "camera=(), microphone=(), geolocation=()"
 };
 const nowSeconds = () => Math.floor(Date.now() / 1000);
@@ -306,7 +308,8 @@ const tokenFrom = request => {
   return /^[a-f0-9]{64}$/.test(value) ? value : null;
 };
 const publicUser = row => ({
-  id: row.id, nom: row.nom, prenom: row.prenom, email: row.email, role: row.role
+  id: row.id, nom: row.nom, prenom: row.prenom, email: row.email, role: row.role,
+  mot_de_passe_a_modifier: typeof row.mot_de_passe_hash === "string" && row.mot_de_passe_hash.startsWith("temporary$")
 });
 const tokenHash = async token => hex(await sha256(token));
 
@@ -348,11 +351,11 @@ async function activeSession(request, env) {
   if (row.credential_tag !== await credentialTag(row.mot_de_passe_hash, env.PASSWORD_PEPPER)) return null;
   return publicUser(row);
 }
-async function loginRateLimit(request, env, email, now) {
+async function loginRateLimit(request, env, email, now, action = "") {
   // Cloudflare sets CF-Connecting-IP at the edge; email and IP are never stored in cleartext.
   const ip = request.headers.get("CF-Connecting-IP") || "unknown";
   const scopes = await Promise.all(["ip:" + ip, "email:" + email].map(async scope =>
-    hex(await sha256(env.PASSWORD_PEPPER + ":" + scope))));
+    hex(await sha256(env.PASSWORD_PEPPER + ":" + (action ? action + ":" : "") + scope))));
   const start = Math.floor(now / WINDOW_SECONDS) * WINDOW_SECONDS;
   const result = await env.DB.batch([
     env.DB.prepare("DELETE FROM auth_attempts WHERE window_start < ?").bind(start),
@@ -371,8 +374,8 @@ async function authRoute(request, env, path) {
     const user = await activeSession(request, env);
     if (!user) return json({ erreur: "Connexion requise." }, 401, { "Set-Cookie": clearCookie() });
     if (path === "/api/auth/session") return json({ utilisateur: user });
-    if (user.role !== "administrateur") return json({ erreur: "Accès réservé à l'administrateur." }, 403);
-    const rows = await env.DB.prepare("SELECT id, nom, prenom, email, role, statut FROM collaborateurs ORDER BY nom, prenom, id LIMIT 500").all();
+    if (user.role !== "administrateur" || user.mot_de_passe_a_modifier) return json({ erreur: "Accès réservé à l'administrateur." }, 403);
+    const rows = await env.DB.prepare("SELECT id, nom, prenom, email, role, statut, date_creation, CASE WHEN mot_de_passe_hash LIKE 'temporary$%' THEN 1 ELSE 0 END AS mot_de_passe_a_modifier FROM collaborateurs ORDER BY nom, prenom, id LIMIT 500").all();
     return json({ collaborateurs: rows.results });
   }
   if (path === "/api/auth/logout") {
@@ -387,6 +390,8 @@ async function authRoute(request, env, path) {
   let data;
   try { data = await readJson(request); }
   catch (error) { return json({ erreur: "Requête invalide." }, error?.message === "body_too_large" ? 413 : 400); }
+  if (path === "/api/auth/changer-mot-de-passe") return changePassword(request, env, data);
+  if (path.startsWith("/api/auth/collaborateurs/")) return manageCollaborators(request, env, path, data);
   if (typeof data.email !== "string" || typeof data.password !== "string") return json({ erreur: "Informations invalides." }, 400);
   const email = data.email.trim().toLowerCase();
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
@@ -403,9 +408,11 @@ async function authRoute(request, env, path) {
   const old = tokenFrom(request);
   const statements = [env.DB.prepare("DELETE FROM auth_sessions WHERE expires_at <= ?").bind(now)];
   if (old) statements.push(env.DB.prepare("DELETE FROM auth_sessions WHERE token_hash = ?").bind(await tokenHash(old)));
-  statements.push(env.DB.prepare("INSERT INTO auth_sessions(token_hash, collaborateur_id, credential_tag, expires_at) VALUES (?, ?, ?, ?)")
-    .bind(await tokenHash(token), row.id, await credentialTag(row.mot_de_passe_hash, env.PASSWORD_PEPPER), now + SESSION_SECONDS));
-  await env.DB.batch(statements);
+  statements.push(env.DB.prepare(`INSERT INTO auth_sessions(token_hash, collaborateur_id, credential_tag, expires_at)
+    SELECT ?, id, ?, ? FROM collaborateurs WHERE id = ? AND statut = 'actif' AND role = ? AND mot_de_passe_hash = ? AND email = ?`)
+    .bind(await tokenHash(token), await credentialTag(row.mot_de_passe_hash, env.PASSWORD_PEPPER), now + SESSION_SECONDS, row.id, row.role, row.mot_de_passe_hash, row.email));
+  const results = await env.DB.batch(statements);
+  if (results.at(-1).meta.changes !== 1) return json({ erreur: "Connexion modifiée, réessayez." }, 401);
   return json({ utilisateur: publicUser(row) }, 200, { "Set-Cookie": sessionCookie(token) });
 }
 function redirect(path) { return new Response(null, { status: 303, headers: { ...PAGE_HEADERS, Location: path } }); }
@@ -433,12 +440,103 @@ async function servePage(request, env, path) {
     if (existing) return redirect("/login");
     return asset(request, env, "/setup-admin.html");
   }
+  if (path === "/mot-de-passe" || path === "/mot-de-passe.html") {
+    const user = await activeSession(request, env);
+    if (!user) return redirect("/login");
+    return asset(request, env, "/mot-de-passe.html");
+  }
   if (["/", "/index", "/index.html", "/collaborateur", "/collaborateur.html"].includes(path)) {
     const user = await activeSession(request, env);
     if (!user) return redirect("/login");
+    if (user.mot_de_passe_a_modifier) return redirect("/mot-de-passe");
     if (user.role === "collaborateur") return asset(request, env, "/collaborateur.html");
     if (path.startsWith("/collaborateur")) return redirect("/");
     return asset(request, env, "/index.html");
   }
   return new Response("Page introuvable", { status: 404, headers: PAGE_HEADERS });
+}
+
+// The temporary marker is stored on the existing versioned hash. No D1 migration
+// and no cleartext password are needed; a temporary session cannot access the app.
+const validateNewPassword = value => typeof value === "string" && value.length >= 12 && value.length <= 128;
+function profileFrom(data) {
+  if (!["nom", "prenom", "email", "role"].every(k => typeof data[k] === "string")) return null;
+  const profile = { nom: data.nom.trim(), prenom: data.prenom.trim(), email: data.email.trim().toLowerCase(), role: data.role };
+  if (!profile.nom || profile.nom.length > 100 || !profile.prenom || profile.prenom.length > 100 ||
+      profile.email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(profile.email) || !ROLES.has(profile.role)) return null;
+  return profile;
+}
+const administratorGuard = `EXISTS (
+  SELECT 1 FROM collaborateurs a JOIN auth_sessions s ON s.collaborateur_id = a.id
+  WHERE a.id = ? AND s.token_hash = ? AND s.expires_at > ?
+  AND a.role = 'administrateur' AND a.statut = 'actif'
+  AND a.mot_de_passe_hash NOT LIKE 'temporary$%'
+)`;
+async function manageCollaborators(request, env, path, data) {
+  const user = await activeSession(request, env);
+  if (!user) return json({ erreur: "Connexion requise." }, 401);
+  if (user.role !== "administrateur" || user.mot_de_passe_a_modifier)
+    return json({ erreur: "Accès réservé à l'administrateur." }, 403);
+  const guard = [user.id, await tokenHash(tokenFrom(request)), nowSeconds()];
+  const creating = path.endsWith("/creer"), editing = path.endsWith("/modifier");
+  const profile = creating || editing ? profileFrom(data) : null;
+  if ((creating || editing) && !profile) return json({ erreur: "Informations du compte invalides." }, 400);
+  if (creating || path.endsWith("/reinitialiser")) {
+    if (!validateNewPassword(data.password)) return json({ erreur: "Le mot de passe provisoire doit contenir 12 à 128 caractères." }, 400);
+  }
+  const id = data.id;
+  if (!creating && (!Number.isSafeInteger(id) || id < 1)) return json({ erreur: "Compte invalide." }, 400);
+  // An administrator cannot lock out or demote their own account, even via direct API calls.
+  if (!creating && id === user.id) return json({ erreur: "Votre propre compte est protégé. Utilisez la page de changement de mot de passe." }, 403);
+  if (editing && !["actif", "inactif"].includes(data.statut)) return json({ erreur: "Statut invalide." }, 400);
+  try {
+    if (creating) {
+      const hash = "temporary$" + await hashPassword(data.password, env.PASSWORD_PEPPER);
+      const result = await env.DB.prepare(`INSERT INTO collaborateurs(nom, prenom, email, mot_de_passe_hash, role, statut)
+        SELECT ?, ?, ?, ?, ?, 'actif' WHERE ${administratorGuard}`).bind(
+          profile.nom, profile.prenom, profile.email, hash, profile.role, ...guard).run();
+      if (result.meta.changes !== 1) return json({ erreur: "Autorisation expirée." }, 403);
+      return json({ success: true, message: "Compte créé. Le collaborateur devra modifier son mot de passe à la première connexion." }, 201);
+    }
+    const revoke = env.DB.prepare(`DELETE FROM auth_sessions WHERE collaborateur_id = ? AND ${administratorGuard}`).bind(id, ...guard);
+    let update;
+    if (editing) {
+      update = env.DB.prepare(`UPDATE collaborateurs SET nom = ?, prenom = ?, email = ?, role = ?, statut = ?
+        WHERE id = ? AND ${administratorGuard}`).bind(profile.nom, profile.prenom, profile.email, profile.role, data.statut, id, ...guard);
+    } else {
+      const hash = "temporary$" + await hashPassword(data.password, env.PASSWORD_PEPPER);
+      update = env.DB.prepare(`UPDATE collaborateurs SET mot_de_passe_hash = ? WHERE id = ? AND ${administratorGuard}`).bind(hash, id, ...guard);
+    }
+    // Both operations are in one D1 batch: concurrent login cannot survive a change.
+    const results = await env.DB.batch([revoke, update]);
+    if (results[1].meta.changes !== 1) return json({ erreur: "Compte introuvable ou autorisation expirée." }, 409);
+    return json({ success: true, message: editing ? "Compte mis à jour." : "Mot de passe provisoire défini. Les anciennes sessions ont été fermées." });
+  } catch (error) {
+    if (/UNIQUE constraint failed: collaborateurs\.email/i.test(error?.message || ""))
+      return json({ erreur: "Cette adresse e-mail est déjà utilisée." }, 409);
+    throw error;
+  }
+}
+async function changePassword(request, env, data) {
+  const user = await activeSession(request, env);
+  if (!user) return json({ erreur: "Connexion requise." }, 401);
+  if (typeof data.currentPassword !== "string" || data.currentPassword.length < 1 || data.currentPassword.length > 128 ||
+      !validateNewPassword(data.newPassword) || data.currentPassword === data.newPassword)
+    return json({ erreur: "Choisissez un nouveau mot de passe différent, de 12 à 128 caractères." }, 400);
+  const limit = await loginRateLimit(request, env, user.email, nowSeconds(), "password-change");
+  if (!limit.allowed) return json({ erreur: "Trop de tentatives. Réessayez dans quelques minutes." }, 429, { "Retry-After": String(limit.retry) });
+  const row = await env.DB.prepare("SELECT mot_de_passe_hash FROM collaborateurs WHERE id = ? AND statut = 'actif'").bind(user.id).first();
+  if (!row || !await verifyPassword(data.currentPassword, env.PASSWORD_PEPPER, row.mot_de_passe_hash))
+    return json({ erreur: "Mot de passe actuel incorrect." }, 401);
+  const hash = await hashPassword(data.newPassword, env.PASSWORD_PEPPER);
+  const sessionGuard = `EXISTS (SELECT 1 FROM auth_sessions WHERE collaborateur_id = ? AND token_hash = ? AND expires_at > ?)`;
+  const parameters = [user.id, await tokenHash(tokenFrom(request)), nowSeconds()];
+  const update = env.DB.prepare(`UPDATE collaborateurs SET mot_de_passe_hash = ?
+    WHERE id = ? AND statut = 'actif' AND mot_de_passe_hash = ? AND ${sessionGuard}`).bind(hash, user.id, row.mot_de_passe_hash, ...parameters);
+  // The new hash guards the revocation against conflicting simultaneous requests.
+  const revoke = env.DB.prepare(`DELETE FROM auth_sessions WHERE collaborateur_id = ?
+    AND EXISTS (SELECT 1 FROM collaborateurs WHERE id = ? AND mot_de_passe_hash = ?)`).bind(user.id, user.id, hash);
+  const results = await env.DB.batch([update, revoke]);
+  if (results[0].meta.changes !== 1) return json({ erreur: "Votre compte a été modifié. Reconnectez-vous." }, 409);
+  return json({ success: true, message: "Mot de passe modifié." }, 200, { "Set-Cookie": clearCookie() });
 }

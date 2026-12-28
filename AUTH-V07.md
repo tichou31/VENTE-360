@@ -25,3 +25,11 @@ Branche `develop-auth` uniquement. Ne pas fusionner dans `main` ni déployer en 
 `node --test tests/auth.test.mjs` (Node 24, SQLite intégré). Ces tests utilisent des comptes fictifs locaux et un adaptateur D1 simulé sur SQLite. Ils ne sollicitent pas la base Cloudflare.
 
 Après déploiement, ouvrir la prévisualisation en navigation privée : vérifier redirection vers la connexion, connexion avec le compte existant, identité, liste des collaborateurs, déconnexion et impossibilité d'accéder au tableau de bord sans session. Ne jamais transmettre de mot de passe à un tiers. Conserver toute donnée métier existante jusqu'à décision de migration.
+
+## Gestion des collaborateurs — deuxième étape V0.7
+
+- L'administrateur crée/modifie les comptes réels dans D1, choisit les rôles `administrateur` ou `collaborateur`, active/désactive les comptes et réinitialise leurs mots de passe. Aucun effacement de compte n'est proposé; le compte de l'administrateur connecté est protégé contre l'auto-désactivation ou la rétrogradation.
+- Chaque nouveau mot de passe provisoire est haché avec le format existant préfixé par `temporary$`. Aucun changement du schéma D1 requis. Les comptes existants non provisoires conservent leurs identifiants.
+- Une session provisoire est limitée au changement de mot de passe et à la déconnexion, même pour un administrateur. L'utilisateur doit choisir un mot de passe différent, puis se reconnecter. Les modifications de comptes et réinitialisations révoquent toutes les sessions de la cible dans une transaction D1. Le changement de son propre mot de passe révoque également toutes ses sessions.
+- Les collaborateurs ont un espace personnel limité; les permissions métier (ventes, stocks, etc.) restent à définir lors du passage des données commerciales de localStorage vers D1.
+- Tests locaux supplémentaires: création, doublons, autorisations, mot de passe provisoire, désactivation/réactivation, changement de rôle et révocation, réinitialisation. Ne créer aucun compte de démonstration sur la base Cloudflare sans besoin explicite.

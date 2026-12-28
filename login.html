@@ -34,6 +34,7 @@ main{padding:28px 30px 30px}h1{font-size:23px;margin:0 0 24px}label{display:bloc
 const form = document.getElementById("loginForm"), message = document.getElementById("message");
 const password = document.getElementById("password"), submit = document.getElementById("submit");
 const show = document.getElementById("show");
+if(new URLSearchParams(location.search).get("mot-de-passe")==="modifie") message.textContent="Mot de passe modifié. Connectez-vous avec votre nouveau mot de passe.";
 show.addEventListener("click", () => {
   const visible = password.type === "password";
   password.type = visible ? "text" : "password";

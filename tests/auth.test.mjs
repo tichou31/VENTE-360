@@ -56,14 +56,14 @@ test('cross-origin POST rejected',async()=>{
 test('login accepts existing independent PBKDF2/HMAC hash; opaque secure cookie only',async()=>{
  const r=await login(' ADMIN@example.test ');assert.equal(r.status,200);adminCookie=cookie(r);
  const h=r.headers.get('set-cookie');for(const attr of ['Secure','HttpOnly','SameSite=Strict','Path=/','Max-Age=28800'])assert.ok(h.includes(attr));
- const data=await r.json();assert.equal(data.utilisateur.role,'administrateur');assert.ok(!JSON.stringify(data).includes('mot_de_passe'));
+ const data=await r.json();assert.equal(data.utilisateur.role,'administrateur');assert.ok(!JSON.stringify(data).includes('mot_de_passe_hash'));
  const raw=adminCookie.split('=')[1], row=sqlite.prepare('SELECT * FROM auth_sessions').get();
  assert.notEqual(row.token_hash,raw);assert.equal(row.token_hash,createHash('sha256').update(raw).digest('hex'));
 });
 test('authenticated session, protected dashboard, and real accounts list',async()=>{
  const r=await call('/api/auth/session',{cookie:adminCookie});assert.equal(r.status,200);assert.equal((await r.json()).utilisateur.nom,'Admin');
  const page=await call('/index.html',{cookie:adminCookie});assert.equal(page.status,200);assert.match(await page.text(),/VENTE 360 V0.7/);assert.equal(page.headers.get('etag'),null);
- const rows=await(await call('/api/auth/collaborateurs',{cookie:adminCookie})).json();assert.equal(rows.collaborateurs.length,2);assert.ok(!JSON.stringify(rows).includes('mot_de_passe'));
+ const rows=await(await call('/api/auth/collaborateurs',{cookie:adminCookie})).json();assert.equal(rows.collaborateurs.length,2);assert.ok(!JSON.stringify(rows).includes('mot_de_passe_hash'));
  assert.equal((await call('/api/auth/collaborateurs')).status,401);
 });
 test('collaborator cannot access administrator dashboard or list',async()=>{
@@ -99,7 +99,7 @@ test('rate limit per IP and per account, with Retry-After',async()=>{
 });
 test('all inline scripts are authorized by exact CSP hashes (no unsafe inline script)',async()=>{
  const r=await call('/login');const csp=r.headers.get('content-security-policy');assert.ok(csp);assert.ok(!csp.match(/script-src[^;]*unsafe-inline/));
- for(const name of ['index.html','setup-admin.html','login.html','collaborateur.html']){
+ for(const name of ['index.html','setup-admin.html','login.html','collaborateur.html','mot-de-passe.html']){
   const html=readFileSync(new URL('../'+name,import.meta.url),'utf8');
   for(const match of html.matchAll(/<script>([\s\S]*?)<\/script>/g))assert.ok(csp.includes("'sha256-"+createHash('sha256').update(match[1]).digest('base64')+"'"));
  }
@@ -109,4 +109,88 @@ test('malformed, oversize and unsupported requests rejected',async()=>{
  assert.equal((await call('/api/auth/login',{method:'POST',body:{email:123,password:'x'}})).status,400);
  assert.equal((await call('/api/auth/login',{method:'POST',body:{email:'a'.repeat(5000),password:'x'}})).status,413);
  assert.equal((await call('/api/auth/login',{method:'POST',body:{email:'admin@example.test',password},headers:{'Content-Type':'text/plain'}})).status,415);
+});
+
+const provisional='temp-test-uniquement-123';
+const personal='nouveau-test-personnel-456';
+let managerCookie, createdId, temporaryCookie, employeeCookie, secondAdminCookie;
+const manage=(action,data,c=managerCookie,from=origin)=>call('/api/auth/collaborateurs/'+action,{method:'POST',body:data,cookie:c,from});
+const change=(c,old,next,ip='192.0.2.42')=>call('/api/auth/changer-mot-de-passe',{method:'POST',body:{currentPassword:old,newPassword:next},cookie:c,ip});
+const newAccount={nom:'Nouveau',prenom:'Test',email:'new@example.test',role:'collaborateur',password:provisional};
+test('existing admin can create real accounts; duplicate email and invalid roles rejected',async()=>{
+ const r=await login(undefined,undefined,{ip:'192.0.2.41'});assert.equal(r.status,200);managerCookie=cookie(r);
+ const created=await manage('creer',newAccount);assert.equal(created.status,201);
+ const row=sqlite.prepare('SELECT * FROM collaborateurs WHERE email=?').get(newAccount.email);createdId=row.id;
+ assert.match(row.mot_de_passe_hash,/^temporary\$pbkdf2_sha256_hmac_v1\$/);
+ assert.ok(!row.mot_de_passe_hash.includes(provisional));
+ assert.equal((await manage('creer',newAccount)).status,409);
+ assert.equal((await manage('creer',{...newAccount,email:'other2@example.test',role:'superadmin'})).status,400);
+ assert.equal((await manage('creer',{...newAccount,email:'other3@example.test',password:'short'})).status,400);
+ assert.equal((await manage('creer',{...newAccount,email:'other4@example.test'},managerCookie,'https://evil.example')).status,403);
+ assert.equal((await manage('creer',newAccount,'')).status,401);
+ const list=await(await call('/api/auth/collaborateurs',{cookie:managerCookie})).json();
+ assert.equal(list.collaborateurs.find(x=>x.id===createdId).mot_de_passe_a_modifier,1);
+ assert.ok(!JSON.stringify(list).includes(row.mot_de_passe_hash));
+});
+test('temporary passwords require change; all business and admin routes blocked until changed',async()=>{
+ const r=await login(newAccount.email,provisional,{ip:'192.0.2.42'});assert.equal(r.status,200);temporaryCookie=cookie(r);
+ assert.equal((await r.json()).utilisateur.mot_de_passe_a_modifier,true);
+ for(const path of ['/','/index.html','/collaborateur.html']) assert.equal((await call(path,{cookie:temporaryCookie})).headers.get('location'),'/mot-de-passe');
+ assert.equal((await call('/mot-de-passe',{cookie:temporaryCookie})).status,200);
+ assert.equal((await call('/api/auth/collaborateurs',{cookie:temporaryCookie})).status,403);
+ assert.equal((await manage('creer',newAccount,temporaryCookie)).status,403);
+ assert.equal((await change(temporaryCookie,provisional,provisional)).status,400);
+ assert.equal((await change(temporaryCookie,'invalid',personal)).status,401);
+ const changed=await change(temporaryCookie,provisional,personal);assert.equal(changed.status,200);assert.match(changed.headers.get('set-cookie'),/Max-Age=0/);
+ assert.equal((await call('/api/auth/session',{cookie:temporaryCookie})).status,401);
+ assert.equal((await login(newAccount.email,provisional,{ip:'192.0.2.42'})).status,401);
+ const fresh=await login(newAccount.email,personal,{ip:'192.0.2.42'});assert.equal(fresh.status,200);employeeCookie=cookie(fresh);
+ assert.equal((await fresh.json()).utilisateur.mot_de_passe_a_modifier,false);
+ assert.equal((await manage('modifier',{...newAccount,id:createdId,statut:'actif'},employeeCookie)).status,403);
+ assert.match(await(await call('/',{cookie:employeeCookie})).text(),/Espace collaborateur/);
+});
+test('administrator cannot disable, demote or reset own account',async()=>{
+ const own={id:1,nom:'Admin',prenom:'Test',email:'admin@example.test',role:'collaborateur',statut:'inactif'};
+ assert.equal((await manage('modifier',own)).status,403);
+ assert.equal((await manage('reinitialiser',{id:1,password:provisional})).status,403);
+ assert.equal((await call('/api/auth/session',{cookie:managerCookie})).status,200);
+});
+test('deactivation invalidates sessions; reactivation requires new login',async()=>{
+ const data={...newAccount,id:createdId,statut:'inactif'};delete data.password;
+ assert.equal((await manage('modifier',data)).status,200);
+ assert.equal((await call('/api/auth/session',{cookie:employeeCookie})).status,401);
+ assert.equal((await login(newAccount.email,personal,{ip:'192.0.2.42'})).status,401);
+ assert.equal((await manage('modifier',{...data,statut:'actif'})).status,200);
+ assert.equal((await call('/api/auth/session',{cookie:employeeCookie})).status,401);
+ const r=await login(newAccount.email,personal,{ip:'192.0.2.42'});assert.equal(r.status,200);employeeCookie=cookie(r);
+});
+test('password reset invalidates existing sessions and requires personalization again',async()=>{
+ const newTemp='second-temporaire-987';
+ assert.equal((await manage('reinitialiser',{id:createdId,password:newTemp})).status,200);
+ assert.equal((await call('/api/auth/session',{cookie:employeeCookie})).status,401);
+ assert.equal((await login(newAccount.email,personal,{ip:'192.0.2.42'})).status,401);
+ const r=await login(newAccount.email,newTemp,{ip:'192.0.2.42'});assert.equal(r.status,200);
+ assert.equal((await r.json()).utilisateur.mot_de_passe_a_modifier,true);
+ assert.equal((await change(cookie(r),newTemp,personal)).status,200);
+});
+test('new administrators cannot access management until changing temporary password',async()=>{
+ const profile={...newAccount,email:'admin2@example.test',role:'administrateur'};
+ assert.equal((await manage('creer',profile)).status,201);
+ const r=await login(profile.email,provisional,{ip:'192.0.2.43'});assert.equal(r.status,200);
+ const c=cookie(r);
+ assert.equal((await call('/api/auth/collaborateurs',{cookie:c})).status,403);
+ assert.equal((await manage('creer',newAccount,c)).status,403);
+ assert.equal((await call('/',{cookie:c})).headers.get('location'),'/mot-de-passe');
+ assert.equal((await change(c,provisional,personal,'192.0.2.43')).status,200);
+ const next=await login(profile.email,personal,{ip:'192.0.2.43'});assert.equal(next.status,200);secondAdminCookie=cookie(next);
+ assert.equal((await call('/api/auth/collaborateurs',{cookie:secondAdminCookie})).status,200);
+});
+test('role changes close previous sessions; demoted admin cannot manage accounts',async()=>{
+ const row=sqlite.prepare('SELECT id FROM collaborateurs WHERE email=?').get('admin2@example.test');
+ assert.equal((await manage('modifier',{id:row.id,nom:'Nouveau',prenom:'Test',email:'admin2@example.test',role:'collaborateur',statut:'actif'})).status,200);
+ assert.equal((await call('/api/auth/session',{cookie:secondAdminCookie})).status,401);
+ const r=await login('admin2@example.test',personal,{ip:'192.0.2.43'});assert.equal(r.status,200);
+ assert.equal((await call('/api/auth/collaborateurs',{cookie:cookie(r)})).status,403);
+ assert.equal((await manage('modifier',{id:createdId,nom:'Nouveau',prenom:'Test',email:'admin2@example.test',role:'collaborateur',statut:'actif'})).status,409);
+ const count=sqlite.prepare("SELECT COUNT(*) AS n FROM collaborateurs WHERE role='administrateur' AND statut='actif'").get();assert.equal(count.n,1);
 });
