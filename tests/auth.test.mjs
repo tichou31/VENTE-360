@@ -62,7 +62,7 @@ test('login accepts existing independent PBKDF2/HMAC hash; opaque secure cookie 
 });
 test('authenticated session, protected dashboard, and real accounts list',async()=>{
  const r=await call('/api/auth/session',{cookie:adminCookie});assert.equal(r.status,200);assert.equal((await r.json()).utilisateur.nom,'Admin');
- const page=await call('/index.html',{cookie:adminCookie});assert.equal(page.status,200);assert.match(await page.text(),/VENTE 360 V0.7/);assert.equal(page.headers.get('etag'),null);
+ const page=await call('/index.html',{cookie:adminCookie});assert.equal(page.status,200);assert.match(await page.text(),/VENTE 360 V0.8/);assert.equal(page.headers.get('etag'),null);
  const rows=await(await call('/api/auth/collaborateurs',{cookie:adminCookie})).json();assert.equal(rows.collaborateurs.length,2);assert.ok(!JSON.stringify(rows).includes('mot_de_passe_hash'));
  assert.equal((await call('/api/auth/collaborateurs')).status,401);
 });
@@ -193,4 +193,61 @@ test('role changes close previous sessions; demoted admin cannot manage accounts
  assert.equal((await call('/api/auth/collaborateurs',{cookie:cookie(r)})).status,403);
  assert.equal((await manage('modifier',{id:createdId,nom:'Nouveau',prenom:'Test',email:'admin2@example.test',role:'collaborateur',statut:'actif'})).status,409);
  const count=sqlite.prepare("SELECT COUNT(*) AS n FROM collaborateurs WHERE role='administrateur' AND statut='actif'").get();assert.equal(count.n,1);
+});
+
+let businessRev,businessState;
+const businessGet=(c=managerCookie)=>call('/api/business',{cookie:c});
+const businessSave=(state=businessState,revision=businessRev,extra={},c=managerCookie)=>call('/api/business/save',{method:'POST',cookie:c,body:{state,revision,...extra}});
+const businessSale=(lines,clientId='',revision=businessRev)=>call('/api/business/sale',{method:'POST',cookie:managerCookie,body:{revision,lines,clientId}});
+const readBusiness=async r=>{assert.equal(r.status,200);const data=await r.json();businessRev=data.revision;businessState=data.state;return data;};
+test('commercial records initialize only for authenticated administrators',async()=>{
+ assert.equal((await businessGet('')).status,401);
+ const staff=await login('admin2@example.test',personal,{ip:'192.0.2.52'});assert.equal(staff.status,200);
+ assert.equal((await businessGet(cookie(staff))).status,403);
+ assert.equal((await businessSave({},0,{},cookie(staff))).status,403);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='v08_workspace'").get().n,0);
+ await readBusiness(await businessGet());assert.equal(businessRev,0);assert.equal(businessState.products.length,0);
+});
+test('all commercial configuration and entities persist in D1 records',async()=>{
+ const state=structuredClone(businessState);
+ state.company={name:'Entreprise test',email:'test@example.test',city:'Toulouse',vat:'20'};
+ state.families=['Accessoires'];state.features.services=true;
+ state.categories=[{id:'cat-1',name:'Accessoires',parent:'',family:'Accessoires'}];
+ state.suppliers=[{id:'sup-1',name:'Fournisseur test',contact:'',email:'',phone:'',city:'',notes:'',active:true}];
+ state.products=[{id:'prod-1',sku:'P1',name:'Produit test',category:'cat-1',supplierId:'sup-1',supplier:'',description:'',cost:5,price:12.34,vat:20,stock:10,min:2,variants:'',status:'Actif',photo:''}];
+ state.movements=[{id:'move-1',date:'2026-12-28',product:'Produit test',delta:10}];
+ state.clients=[{id:'cl-1',name:'Client test',email:'',phone:'',city:'',notes:''}];
+ await readBusiness(await businessSave(state));
+ assert.equal(businessRev,1);assert.equal(businessState.company.name,'Entreprise test');
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM v08_records').get().n,6);
+ const other=await (await businessGet()).json();assert.deepEqual(other.state,businessState);
+});
+test('invalid data, stale revisions and cross-origin updates do not overwrite records',async()=>{
+ let s=structuredClone(businessState);s.products[0].stock=-1;
+ assert.equal((await businessSave(s)).status,400);
+ s=structuredClone(businessState);s.categories=[];assert.equal((await businessSave(s)).status,400);
+ assert.equal((await businessSave(businessState,0)).status,409);
+ assert.equal((await call('/api/business/save',{method:'POST',cookie:managerCookie,from:'https://evil.example',body:{state:businessState,revision:businessRev}})).status,403);
+ const after=await(await businessGet()).json();assert.equal(after.revision,businessRev);assert.equal(after.state.products[0].stock,10);
+});
+test('record update, client creation and record deletion persist atomically',async()=>{
+ let s=structuredClone(businessState);s.company.name='Entreprise test modifiée';s.clients.push({id:'cl-2',name:'Autre client',email:'',phone:'',city:'',notes:''});
+ await readBusiness(await businessSave(s));assert.equal(businessState.clients.length,2);
+ s=structuredClone(businessState);s.clients=s.clients.filter(x=>x.id!=='cl-2');
+ await readBusiness(await businessSave(s));assert.equal(businessState.clients.length,1);assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM v08_records WHERE collection='clients' AND record_id='cl-2'").get().n,0);
+});
+test('sale uses server price, records immutable history and decrements stock transactionally',async()=>{
+ const response=await businessSale([{productId:'prod-1',qty:3,unitCents:1}],'cl-1');
+ assert.equal(response.status,201);const data=await response.json();businessRev=data.revision;businessState=data.state;
+ assert.equal(businessState.products[0].stock,7);assert.equal(businessState.sales[0].totalCents,3702);assert.equal(businessState.movements.at(-1).delta,-3);
+ assert.equal(businessState.sales[0].clientName,'Client test');
+ assert.equal((await businessSale([{productId:'prod-1',qty:3}],'cl-1',businessRev-1)).status,409);
+ assert.equal((await businessSale([{productId:'prod-1',qty:8}])).status,400);
+ let s=structuredClone(businessState);s.sales=[];s.company.name='Après vente';await readBusiness(await businessSave(s));
+ assert.equal(businessState.sales.length,1);assert.equal(businessState.products[0].stock,7);
+});
+test('client linked to sale cannot be erased, global import is blocked after first sale',async()=>{
+ let s=structuredClone(businessState);s.clients=[];assert.equal((await businessSave(s)).status,400);
+ assert.equal((await businessSave(businessState,businessRev,{mode:'import'})).status,400);
+ const saved=await(await businessGet()).json();assert.equal(saved.state.sales.length,1);assert.equal(saved.state.clients.length,1);
 });

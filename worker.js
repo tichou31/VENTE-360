@@ -1,3 +1,4 @@
+import { businessRoute } from "./business.js";
 // Cloudflare Workers limits native PBKDF2 to 100,000 iterations.
 // Additional protection: a separate 256-bit server-side pepper (never in D1 or Git).
 const ITERATIONS = 100000;
@@ -78,7 +79,7 @@ async function verifyPassword(password, pepper, stored) {
   return !!match && diff === 0;
 }
 
-async function readJson(request) {
+async function readJson(request, maxBytes = MAX_BODY_BYTES) {
   const reader = request.body?.getReader();
   if (!reader) throw new Error("invalid_json");
   const chunks = [];
@@ -88,7 +89,7 @@ async function readJson(request) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > MAX_BODY_BYTES) {
+      if (size > maxBytes) {
         await reader.cancel();
         throw new Error("body_too_large");
       }
@@ -121,6 +122,13 @@ export default {
       catch (error) {
         console.error("VENTE 360 : service authentification indisponible", error?.name || "Error");
         return json({ erreur: "Service temporairement indisponible." }, 503);
+      }
+    }
+    if (path === "/api/business" || path.startsWith("/api/business/")) {
+      try { return await businessRoute(request, env, { json, readJson, activeSession, tokenFrom, tokenHash, administratorGuard, nowSeconds }); }
+      catch (error) {
+        console.error("VENTE 360 : données commerciales indisponibles", error?.name || "Error");
+        return json({ erreur: "Données commerciales temporairement indisponibles." }, 503);
       }
     }
     if (!path.startsWith("/api/")) {
@@ -159,6 +167,7 @@ export default {
           application: "VENTE 360",
           administrateur_existant: Number(result.total) > 0,
           authentification: "V0.7",
+          version: "V0.8",
           initialisation_configuree: Boolean(env.ADMIN_SETUP_SECRET && pepperConfigured(env))
         });
       } catch {
@@ -294,7 +303,7 @@ const PAGE_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "no-referrer",
-  "Content-Security-Policy": "default-src 'none'; script-src 'sha256-55nF4KmrrlZaPunFXYmrjxNofjlbyLJCCDgqtQALUrg=' 'sha256-Rp9pCUg0XattoW3ROnQShnAWqDhvUQvZEqpgaRTw96E=' 'sha256-5TBFh9/w/cLjeVRjiGG4OBX8MJM0J9Im+gV3VF+np8I=' 'sha256-+rS+xezQSt2kFeKFdeYXZA1S6dQ1eJWFgnaRmB/Ki+E=' 'sha256-oq5JJ9rvagmP7ZlGOw9sFVx4kuggEU+8w/odrbw1s+k='; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'",
+  "Content-Security-Policy": "default-src 'none'; script-src 'sha256-55nF4KmrrlZaPunFXYmrjxNofjlbyLJCCDgqtQALUrg=' 'sha256-Rp9pCUg0XattoW3ROnQShnAWqDhvUQvZEqpgaRTw96E=' 'sha256-5TBFh9/w/cLjeVRjiGG4OBX8MJM0J9Im+gV3VF+np8I=' 'sha256-Eh7o+rVVxk+2puyBVySBy4VclLwFDvNN5pp58OIe18E=' 'sha256-oq5JJ9rvagmP7ZlGOw9sFVx4kuggEU+8w/odrbw1s+k='; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'",
   "Permissions-Policy": "camera=(), microphone=(), geolocation=()"
 };
 const nowSeconds = () => Math.floor(Date.now() / 1000);
