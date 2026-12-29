@@ -309,6 +309,35 @@ test('rechargement avant la réponse : la clé est déjà gardée', options, asy
   assert.equal(server.state.orders.length, 1);
 });
 
+for (const [status, code, message] of [[429, 'RATE_LIMITED', 'Trop d’envois rapprochés'], [409, 'CATALOG_CHANGED', 'le catalogue a changé']])
+  test(`premier envoi encore en cours, renvoi refusé (${code}) : une seule commande`, options, async t => {
+    let release;
+    const held = new Promise(done => { release = done; });
+    let calls = 0;
+    const { page, server } = await checkout(t, { reply: async (body, place) => {
+      calls++;
+      if (calls === 1) { await held; return place(); }
+      if (calls === 2) return [status, { code }];
+    } });
+    await page.check('[name=mode][value=pickup]');
+    await submit(page);
+    await eventually(page, () => calls === 1);
+    await page.reload();
+    await page.waitForSelector('#checkoutPending:not([hidden])');
+    await page.check('[name=mode][value=pickup]');
+    await submit(page);
+    await page.waitForSelector(`text=${message}`);
+    assert.match(await page.textContent('#checkoutError'), /l’issue du précédent reste inconnue/);
+    assert.ok(await page.isVisible('#checkoutPending'));
+    assert.equal(server.state.orders.length, 0);
+    release();
+    await eventually(page, () => server.state.orders.length === 1);
+    await submit(page);
+    await sent(page);
+    assert.equal(server.state.orders.length, 1);
+    assert.equal(new Set(server.state.posts.map(p => p.requestId)).size, 1);
+  });
+
 test('contenu modifié après une réponse perdue : seconde commande seulement sur demande explicite', options, async t => {
   const { page, server } = await checkout(t, { reply: loseFirst() });
   await page.check('[name=mode][value=pickup]');

@@ -159,12 +159,11 @@ export function readOrder(raw, expectedCents = raw?.totalCents) {
 // Que devient la clé d'envoi (requestId) selon la réponse ?
 //   'drop' : issue certaine, le prochain envoi aura une nouvelle clé ;
 //   'keep' : la demande a pu être enregistrée, tout renvoi doit garder cette clé.
-// Si un envoi antérieur était déjà incertain, seuls les refus que l'API prononce après
-// avoir recherché la clé prouvent que rien n'a été enregistré.
+// Après un envoi incertain, aucun refus ne prouve rien : la première requête peut être encore
+// en cours et s'enregistrer ensuite. La clé reste jusqu'à un reçu ou un choix explicite.
 export function attemptFate(httpStatus, code, wasUncertain) {
-  if (!(httpStatus >= 400 && httpStatus < 500) || httpStatus === 408 || code === 'IDEMPOTENCY_CONFLICT') return 'keep';
-  if (!wasUncertain) return 'drop';
-  return code === 'CATALOG_CHANGED' || code === 'RATE_LIMITED' ? 'drop' : 'keep';
+  const refused = httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408 && code !== 'IDEMPOTENCY_CONFLICT';
+  return refused && !wasUncertain ? 'drop' : 'keep';
 }
 
 /* ---------- Interface ---------- */
@@ -624,7 +623,7 @@ function start() {
     if (attemptFate(response?.status, answer?.code, wasUncertain) === 'drop') setAttempt(null);
     else attempt.uncertain = true;
     renderCheckout();
-    await failed(response, answer, lines);
+    await failed(response, answer, lines, wasUncertain);
   }
 
   function finish(order, lines) {
@@ -644,7 +643,8 @@ function start() {
     saveCart();
   }
 
-  async function failed(response, answer, lines) {
+  async function failed(response, answer, lines, wasUncertain) {
+    const earlier = wasUncertain ? ['Ce refus concerne seulement ce dernier envoi : l’issue du précédent reste inconnue.'] : [];
     const code = response && !response.ok ? answer?.code : '';
     if (code === 'CATALOG_CHANGED') {
       await load();
@@ -652,10 +652,10 @@ function start() {
       const changes = describeChanges(lines, products);
       return alertBox('La commande de test n’a pas été enregistrée, car le catalogue a changé.',
         ...(changes.length ? changes : ['Le stock est peut-être insuffisant : réduisez les quantités dans le panier.']),
-        'Vérifiez le récapitulatif, puis envoyez à nouveau.');
+        'Vérifiez le récapitulatif, puis envoyez à nouveau.', ...earlier);
     }
     if (code === 'SIMULATION_DISABLED' || response?.status === 404 || response?.status === 405) {
-      toast('Commande non envoyée : les commandes de test sont fermées.');
+      toast('Commande non envoyée : les commandes de test sont fermées.' + (wasUncertain ? ' L’issue de l’envoi précédent reste inconnue.' : ''));
       return load();
     }
     if (code === 'IDEMPOTENCY_CONFLICT') {
@@ -665,9 +665,9 @@ function start() {
           'Envoyer une seconde commande de test'));
     }
     if (response?.status === 429)
-      return alertBox('Trop d’envois rapprochés : la commande de test n’a pas été enregistrée. Patientez quelques minutes, puis réessayez.');
+      return alertBox('Trop d’envois rapprochés : la commande de test n’a pas été enregistrée. Patientez quelques minutes, puis réessayez.', ...earlier);
     if (response && response.status >= 400 && response.status < 500 && response.status !== 408)
-      return alertBox('La commande de test a été refusée et n’a pas été enregistrée. Vérifiez les informations saisies, puis réessayez.');
+      return alertBox('La commande de test a été refusée et n’a pas été enregistrée. Vérifiez les informations saisies, puis réessayez.', ...earlier);
     // Coupure, délai dépassé ou erreur serveur : la demande a pu être enregistrée.
     alertBox('Nous n’avons pas reçu la confirmation de la boutique.');
   }

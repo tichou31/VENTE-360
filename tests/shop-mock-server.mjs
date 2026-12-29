@@ -72,7 +72,7 @@ export function createMock(options = {}) {
       for await (const chunk of req) text += chunk;
       const body = JSON.parse(text);
       state.posts.push(body);
-      const [status, answer] = state.reply?.(body, () => placeOrder(state, body)) || placeOrder(state, body);
+      const [status, answer] = await state.reply?.(body, () => placeOrder(state, body)) || placeOrder(state, body);
       if (state.delay) await new Promise(done => setTimeout(done, state.delay));
       return send(status, 'application/json', JSON.stringify(answer));
     }

@@ -92,13 +92,10 @@ test('lignes commandables, écarts de catalogue et réponse contrôlée', () => 
   assert.equal(readOrder(order, 201), null);
   for (const bad of [null, {}, { ...order, reference: '<b>' }, { ...order, totalCents: 1.5 }, { ...order, mode: 'live' }]) assert.equal(readOrder(bad), null);
 });
-test('clé d’envoi : abandonnée seulement si rien n’a pu être enregistré', () => {
-  for (const uncertain of [false, true]) {
-    for (const [status, code] of [[undefined], [200], [201], [408], [500], [503, 'UNAVAILABLE'], [409, 'IDEMPOTENCY_CONFLICT']]) assert.equal(attemptFate(status, code, uncertain), 'keep', `${status} ${code}`);
-    for (const [status, code] of [[409, 'CATALOG_CHANGED'], [429, 'RATE_LIMITED']]) assert.equal(attemptFate(status, code, uncertain), 'drop');
-  }
-  // Refus prononcés avant la recherche de la clé : ils ne disent rien d'un envoi antérieur.
-  for (const [status, code] of [[400, 'INVALID_REQUEST'], [403, 'SIMULATION_DISABLED'], [403, 'ORIGIN_FORBIDDEN'], [404], [413, 'BODY_TOO_LARGE'], [429]]) {
+test('clé d’envoi : abandonnée seulement sur un refus certain, sans envoi incertain avant', () => {
+  for (const [status, code] of [[undefined], [200], [201], [408], [500], [503, 'UNAVAILABLE'], [409, 'IDEMPOTENCY_CONFLICT']])
+    for (const uncertain of [false, true]) assert.equal(attemptFate(status, code, uncertain), 'keep', `${status} ${code}`);
+  for (const [status, code] of [[409, 'CATALOG_CHANGED'], [429, 'RATE_LIMITED'], [400, 'INVALID_REQUEST'], [403, 'SIMULATION_DISABLED'], [403, 'ORIGIN_FORBIDDEN'], [404], [413, 'BODY_TOO_LARGE']]) {
     assert.equal(attemptFate(status, code, false), 'drop');
     assert.equal(attemptFate(status, code, true), 'keep');
   }
