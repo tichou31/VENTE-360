@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#111936">
+<title>VENTE 360 Shop</title>
+<link rel="stylesheet" href="/shop.css">
+<script type="module" src="/shop.js"></script>
+</head>
+<body>
+<a class="skip" href="#contenu" id="skip">Aller au contenu</a>
+
+<header class="top">
+  <div class="wrap top-row">
+    <a class="logo" href="#/" aria-label="VENTE 360 Shop, retour au catalogue">
+      <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="16" fill="none" stroke="#a875ff" stroke-width="5" stroke-dasharray="78 23" transform="rotate(-20 20 20)"/><circle cx="20" cy="20" r="5" fill="#fff"/></svg>
+      <span>VENTE <b>360</b> Shop</span>
+    </a>
+    <form class="search" id="searchForm" role="search">
+      <label class="sr" for="search">Rechercher un produit</label>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg>
+      <input id="search" type="search" maxlength="80" placeholder="Rechercher un produit" autocomplete="off" enterkeyhint="search">
+    </form>
+    <button class="cart-button" id="cartOpen" type="button" aria-haspopup="dialog">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14l-1 12H6L5 8Z"/><path d="M9 10V7a3 3 0 0 1 6 0v3"/></svg>
+      <span>Panier</span> <b id="cartCount">0</b><span class="sr"> article(s)</span>
+    </button>
+  </div>
+</header>
+
+<main id="contenu" tabindex="-1">
+  <section class="hero" id="hero">
+    <div class="wrap hero-row">
+      <div>
+        <h1>Trouvez ce qu’il vous faut</h1>
+        <p>Parcourez le catalogue et composez votre panier. La boutique est en préparation : la commande en ligne n’est pas encore ouverte.</p>
+      </div>
+      <svg class="hero-art" viewBox="0 0 420 300" aria-hidden="true">
+        <ellipse cx="214" cy="268" rx="120" ry="14" fill="#0b1026"/>
+        <path d="M28 196A182 58 0 0 1 392 128" fill="none" stroke="#5b3aa8" stroke-width="16" stroke-linecap="round"/>
+        <path d="M168 104V74a42 42 0 0 1 84 0v30" fill="none" stroke="#d9c6ff" stroke-width="10" stroke-linecap="round"/>
+        <path d="M118 92h184l16 176H102Z" fill="#7c3fe4"/>
+        <path d="M262 92h40l16 176h-46Z" fill="#5a29b8"/>
+        <path d="M118 92h184l1.3 14H116.7Z" fill="#9b68f2"/>
+        <circle cx="168" cy="112" r="6" fill="#2b154f"/><circle cx="252" cy="112" r="6" fill="#2b154f"/>
+        <path d="M392 128C404 176 330 222 214 226 104 230 24 224 28 196" fill="none" stroke="#fff" stroke-width="16" stroke-linecap="round"/>
+        <circle cx="74" cy="222" r="17" fill="#c19aff"/>
+        <circle cx="366" cy="180" r="11" fill="#c19aff"/>
+      </svg>
+    </div>
+  </section>
+
+  <section class="wrap catalogue" id="catalogue" aria-labelledby="catalogueTitle">
+    <div class="catalogue-head">
+      <h2 id="catalogueTitle" tabindex="-1">Catalogue</h2>
+      <p id="resultCount" role="status" aria-live="polite"></p>
+      <button class="link" id="refresh" type="button">Actualiser</button>
+    </div>
+    <div class="filters" id="filters" hidden>
+      <div class="categories" id="categories" role="group" aria-label="Catégories"></div>
+      <div class="options">
+        <label class="check"><input id="onlyAvailable" type="checkbox"> Disponibles seulement</label>
+        <label class="sort" for="sort">Trier par
+          <select id="sort">
+            <option value="">Ordre du catalogue</option>
+            <option value="price-asc">Prix croissant</option>
+            <option value="price-desc">Prix décroissant</option>
+            <option value="name">Nom de A à Z</option>
+          </select>
+        </label>
+      </div>
+    </div>
+    <div class="notice" id="partialError" role="alert" hidden>
+      <p>Une partie du catalogue n’a pas pu être chargée.</p>
+      <button class="button quiet" id="partialRetry" type="button">Réessayer</button>
+    </div>
+    <ul class="grid" id="grid"></ul>
+    <div class="state" id="catalogueState" hidden></div>
+    <div class="more"><button class="button quiet" id="more" type="button" hidden>Afficher plus de produits</button></div>
+  </section>
+
+  <section class="wrap product" id="product" hidden></section>
+  <noscript><p class="wrap state">Activez JavaScript pour consulter le catalogue.</p></noscript>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <strong>VENTE 360 Shop</strong>
+    <p>Boutique en préparation : aucune commande n’est transmise et aucun paiement n’est demandé. Votre panier reste enregistré sur cet appareil.</p>
+  </div>
+</footer>
+
+<dialog class="cart" id="cart" aria-labelledby="cartTitle">
+  <div class="cart-head">
+    <h2 id="cartTitle" tabindex="-1">Votre panier</h2>
+    <button class="button quiet" id="cartClose" type="button">Fermer</button>
+  </div>
+  <div class="cart-body" id="cartBody"></div>
+  <div class="cart-foot" id="cartFoot" hidden>
+    <p class="total"><span id="totalLabel">Total TTC</span> <strong id="cartTotal"></strong></p>
+    <button class="button" type="button" disabled>Commande bientôt disponible</button>
+    <p class="small">Panier de démonstration : aucune commande transmise, aucun paiement. Livraison non incluse.</p>
+    <button class="link" id="cartClear" type="button">Vider le panier</button>
+  </div>
+</dialog>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
