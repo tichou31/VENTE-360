@@ -205,6 +205,7 @@ test('commercial records initialize only for authenticated administrators',async
  const staff=await login('admin2@example.test',personal,{ip:'192.0.2.52'});assert.equal(staff.status,200);
  assert.equal((await businessGet(cookie(staff))).status,403);
  assert.equal((await businessSave({},0,{},cookie(staff))).status,403);
+ const emptyShop=await call('/api/shop/catalog');assert.equal(emptyShop.status,200);assert.deepEqual(await emptyShop.json(),{products:[],hasMore:false});
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='v08_workspace'").get().n,0);
  await readBusiness(await businessGet());assert.equal(businessRev,0);assert.equal(businessState.products.length,0);
 });
@@ -250,4 +251,53 @@ test('client linked to sale cannot be erased, global import is blocked after fir
  let s=structuredClone(businessState);s.clients=[];assert.equal((await businessSave(s)).status,400);
  assert.equal((await businessSave(businessState,businessRev,{mode:'import'})).status,400);
  const saved=await(await businessGet()).json();assert.equal(saved.state.sales.length,1);assert.equal(saved.state.clients.length,1);
+});
+
+const shop=(path='/api/shop/catalog',opts={})=>call(path,opts);
+const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0yQAAAAASUVORK5CYII=';
+test('public catalogue starts empty despite existing active internal products',async()=>{
+ const r=await shop();assert.equal(r.status,200);assert.deepEqual(await r.json(),{products:[],hasMore:false});
+ assert.match(r.headers.get('cache-control'),/no-store/);
+ assert.equal((await shop('/api/shop/image/prod-1')).status,404);
+ assert.equal((await shop('/api/shop/catalog',{method:'POST',body:{}})).status,405);
+ assert.equal((await shop('/api/shop/catalog?limit=999')).status,400);
+});
+test('only explicitly published active products appear, with strict public DTO',async()=>{
+ const s=structuredClone(businessState),base=s.products[0];
+ Object.assign(base,{published:true,photo:png,description:'Description publique',cost:5,supplier:'Fournisseur privé',variants:'Variante interne'});
+ s.products.push({...base,id:'private-2',sku:'P2',name:'Privé',published:false,photo:png});
+ s.products.push({...base,id:'inactive-3',sku:'P3',name:'Inactif',published:true,status:'Inactif',photo:png});
+ s.products.push({...base,id:'soldout-4',sku:'P4',name:'Rupture',published:true,stock:0,photo:''});
+ await readBusiness(await businessSave(s));
+ const r=await shop();const data=await r.json();assert.equal(r.status,200);
+ assert.deepEqual(data.products.map(p=>p.id),['prod-1','soldout-4']);
+ assert.deepEqual(data.products[0],{id:'prod-1',name:'Produit test',description:'Description publique',priceCents:1234,currency:'EUR',category:'Accessoires',available:true,imageUrl:'/api/shop/image/prod-1'});
+ assert.equal(data.products[1].available,false);assert.equal(data.products[1].imageUrl,null);
+ for(const privateField of ['cost','supplier','stock','sku','variants','email','mot_de_passe_hash'])assert.ok(!Object.hasOwn(data.products[0],privateField));
+ assert.equal((await shop('/api/shop/catalog?limit=1')).status,200);
+ const first=await(await shop('/api/shop/catalog?limit=1')).json();assert.equal(first.products.length,1);assert.equal(first.hasMore,true);
+ const next=await(await shop('/api/shop/catalog?limit=1&offset=1')).json();assert.equal(next.products[0].id,'soldout-4');assert.equal(next.hasMore,false);
+ const filtered=await(await shop('/api/shop/catalog?q=Rupture&category=Accessoires')).json();assert.deepEqual(filtered.products.map(p=>p.id),['soldout-4']);
+});
+test('product images are served without private details only when visible',async()=>{
+ const r=await shop('/api/shop/image/prod-1');assert.equal(r.status,200);
+ assert.equal(r.headers.get('content-type'),'image/png');assert.match(r.headers.get('cache-control'),/no-store/);
+ assert.deepEqual(Buffer.from(await r.arrayBuffer()),Buffer.from(png.split(',')[1],'base64'));
+ for(const path of ['/api/shop/image/private-2','/api/shop/image/inactive-3','/api/shop/image/soldout-4','/api/shop/image/unknown','/api/shop/image/invalid%20id'])assert.equal((await shop(path)).status,404);
+});
+test('publication can be revoked immediately and is reserved to admins',async()=>{
+ const s=structuredClone(businessState);s.products[0].published=false;
+ assert.equal((await businessSave(s,businessRev,{},'')).status,401);
+ let invalid=structuredClone(s);invalid.products[0].published='true';assert.equal((await businessSave(invalid)).status,400);
+ await readBusiness(await businessSave(s));
+ const r=await shop();assert.deepEqual((await r.json()).products.map(p=>p.id),['soldout-4']);
+ assert.equal((await shop('/api/shop/image/prod-1')).status,404);
+});
+test('public GET does not change commercial revision or expose private API',async()=>{
+ const before=await(await businessGet()).json();
+ await shop();await shop('/api/shop/image/prod-1');
+ const after=await(await businessGet()).json();assert.equal(before.revision,after.revision);
+ assert.equal((await businessGet('')).status,401);
+ assert.equal((await call('/worker.js')).status,404);
+ assert.equal((await call('/shop-api.js')).status,404);
 });

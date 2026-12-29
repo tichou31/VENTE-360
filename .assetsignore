@@ -7,3 +7,5 @@ tests/**
 AUTH-V07.md
 business.js
 BUSINESS-V08.md
+shop-api.js
+SHOP-API.md
