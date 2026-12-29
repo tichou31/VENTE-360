@@ -1,3 +1,4 @@
+import { orderRoute } from "./orders-api.js";
 import { shopApi } from "./shop-api.js";
 import { businessRoute } from "./business.js";
 // Cloudflare Workers limits native PBKDF2 to 100,000 iterations.
@@ -125,6 +126,9 @@ export default {
         return json({ erreur: "Service temporairement indisponible." }, 503);
       }
     }
+    if (path === "/api/shop/order-capabilities" || path === "/api/shop/orders" ||
+        path === "/api/admin/shop/orders" || path.startsWith("/api/admin/shop/orders/"))
+      return orderRoute(request, env, { readJson, activeSession, tokenFrom, tokenHash, administratorGuard, nowSeconds });
     if (path.startsWith("/api/shop/")) return shopApi(request, env);
     if (path === "/api/business" || path.startsWith("/api/business/")) {
       try { return await businessRoute(request, env, { json, readJson, activeSession, tokenFrom, tokenHash, administratorGuard, nowSeconds }); }
@@ -448,6 +452,14 @@ async function servePage(request, env, path) {
   if (["/shop", "/shop.html", "/shop.css", "/shop.js"].includes(path)) {
     const target = path === "/shop" ? "/shop.html" : path;
     return asset(request, env, target, SHOP_HEADERS);
+  }
+  if (path === "/commandes-web" || path === "/orders-admin.html") {
+    const user = await activeSession(request, env);
+    if (!user) return redirect("/login");
+    if (user.mot_de_passe_a_modifier) return redirect("/mot-de-passe");
+    if (user.role !== "administrateur") return new Response("Accès réservé à un administrateur.", {status:403,headers:PAGE_HEADERS});
+    const policy = {...PAGE_HEADERS, "Content-Security-Policy": PAGE_HEADERS["Content-Security-Policy"].replace("script-src ", "script-src 'sha256-VMUq1yZ7nklb0JwiRTHk621drZlkEQLV82lGUsekxuc=' ")};
+    return asset(request, env, "/orders-admin.html", policy);
   }
   if (path === "/login" || path === "/login.html") {
     const user = await activeSession(request, env);
