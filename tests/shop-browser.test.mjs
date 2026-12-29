@@ -206,3 +206,135 @@ test('aucun débordement horizontal, du mobile à l’ordinateur', options, asyn
     assert.ok(await page.locator('#cartBody').evaluate(e => e.scrollWidth <= e.clientWidth), `panier ${width}px`);
   }
 });
+
+/* Commande de test */
+
+const CART = '[{"id":"p1","quantity":2},{"id":"p6","quantity":1}]';   // p6 est indisponible
+async function checkout(t, mock = {}, viewport) {
+  const opened = await open(t, { mock: { orders: [], ...mock }, viewport });
+  await opened.page.evaluate(cart => localStorage.setItem('vente360-shop-panier-v1', cart), CART);
+  await opened.page.reload(); await ready(opened.page);
+  await opened.page.click('#cartOpen');
+  await opened.page.click('#checkoutOpen:not([disabled])');
+  await opened.page.waitForSelector('#checkoutForm', { state: 'visible' });
+  return opened;
+}
+const submit = page => page.click('#checkoutSend:not([disabled])');
+const sent = page => page.waitForSelector('text=Commande de test enregistrée');
+
+test('commande : exemple prérempli, erreurs, envoi, confirmation, panier', options, async t => {
+  const { page, server, errors } = await checkout(t);
+  assert.ok(await page.isVisible('.test-banner'));
+  assert.equal(await page.inputValue('[name=email]'), 'camille@example.test');
+  assert.match(await page.textContent('#recapSkipped'), /Un produit indisponible/);
+  assert.match(await page.textContent('#recapTotals'), /79,80/);
+  await page.fill('[name=email]', 'ana@gmail.com');
+  await submit(page);
+  assert.ok(await page.isVisible('#e-mode'));
+  await page.check('[name=mode][value=shipping]');
+  assert.ok(await page.isHidden('#e-mode'));
+  await submit(page);
+  assert.equal(await page.evaluate(() => document.activeElement.name), 'email');
+  assert.equal(server.state.posts.length, 0);
+  await page.fill('[name=email]', 'ana@example.test');
+  assert.ok(await page.isHidden('#e-email'));
+  await submit(page);
+  await sent(page);
+  assert.match(await page.textContent('#checkoutState'), /WEB-TEST1.*79,80/);
+  const { requestId, ...body } = server.state.posts[0];
+  assert.match(requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.deepEqual(body, { lines: [{ productId: 'p1', quantity: 2, expectedUnitCents: 3990 }],
+    customer: { firstName: 'Camille', lastName: 'Exemple', email: 'ana@example.test' }, fulfillment: { mode: 'shipping' }, expectedTotalCents: 7980 });
+  assert.equal(await page.textContent('#cartCount'), '1');
+  assert.doesNotMatch(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }])), /Camille|Exemple|example/);
+  await page.reload();
+  await sent(page);
+  await page.goBack();
+  assert.equal(await page.locator('#checkoutForm').isVisible(), false);
+  assert.deepEqual(errors, []);
+});
+
+test('double clic et réponse perdue : une seule commande enregistrée', options, async t => {
+  let lost = true;
+  const { page, server } = await checkout(t, { reply: (body, place) => { if (lost) { lost = false; place(); return [502, {}]; } } });
+  await page.check('[name=mode][value=pickup]');
+  await page.fill('[name=firstName]', 'Ana');
+  await page.evaluate(() => { const b = document.querySelector('#checkoutSend'); b.click(); b.click(); });
+  await page.waitForSelector('text=Nous n’avons pas reçu la confirmation');
+  assert.equal(server.state.posts.length, 1);
+  assert.equal(await page.textContent('#cartCount'), '3');
+  assert.equal(await page.inputValue('[name=firstName]'), 'Ana');
+  await submit(page);
+  await sent(page);
+  assert.deepEqual(server.state.posts[0], server.state.posts[1]);
+  assert.equal(server.state.orders.length, 1);
+});
+
+test('demande modifiée après un échec : nouvel identifiant', options, async t => {
+  const { page, server } = await checkout(t, { reply: () => [503, { code: 'UNAVAILABLE' }] });
+  await page.check('[name=mode][value=pickup]');
+  await submit(page);
+  await page.waitForSelector('text=Nous n’avons pas reçu la confirmation');
+  await page.check('[name=mode][value=shipping]');
+  server.state.reply = null;
+  await submit(page);
+  await sent(page);
+  assert.notEqual(server.state.posts[0].requestId, server.state.posts[1].requestId);
+});
+
+test('prix modifié ou stock insuffisant : changements affichés, nouvelle validation', options, async t => {
+  const { page, server } = await checkout(t);
+  await page.check('[name=mode][value=pickup]');
+  await page.fill('[name=firstName]', 'Ana');
+  server.state.products = demoProducts.map(p => p.id === 'p1' ? { ...p, priceCents: 5000 } : p);
+  await submit(page);
+  await page.waitForSelector('#checkoutError:not([hidden])');
+  assert.match(await page.textContent('#checkoutError'), /passe de 39,90.* à 50,00/);
+  assert.match(await page.textContent('#recapTotals'), /100,00/);
+  assert.equal(await page.inputValue('[name=firstName]'), 'Ana');
+  server.state.stock.p1 = 1;
+  await submit(page);
+  await page.waitForSelector('text=Le stock est peut-être insuffisant');
+  await page.click('#recapEdit');
+  await page.click('#cart [aria-label^="Diminuer"]');
+  await page.click('#cartClose');
+  assert.match(await page.textContent('#recapTotals'), /50,00/);
+  assert.equal(server.state.orders.length, 0);
+  await submit(page);
+  await sent(page);
+});
+
+test('refus, limite de cadence et fermeture : panier intact', options, async t => {
+  const { page, server } = await checkout(t, { reply: () => [400, { code: 'INVALID_REQUEST' }] });
+  await page.check('[name=mode][value=pickup]');
+  await submit(page);
+  await page.waitForSelector('text=a été refusée');
+  server.state.reply = () => [429, { code: 'RATE_LIMITED' }];
+  await submit(page);
+  await page.waitForSelector('text=Trop d’envois rapprochés');
+  server.state.reply = () => [409, { code: 'IDEMPOTENCY_CONFLICT' }];
+  await submit(page);
+  await page.waitForSelector('text=Un envoi précédent');
+  server.state.reply = server.state.orders = null;
+  await submit(page);
+  await page.waitForSelector('text=La commande en ligne n’est pas ouverte');
+  assert.notEqual(server.state.posts[2].requestId, server.state.posts[3].requestId);
+  assert.equal(await page.textContent('#cartCount'), '3');
+});
+
+test('commandes désactivées ou panier vide : pas de formulaire', options, async t => {
+  const closed = await open(t, { path: '/shop#/commande' });
+  await closed.page.waitForSelector('text=La commande en ligne n’est pas ouverte');
+  const empty = await open(t, { path: '/shop#/commande', mock: { orders: [] } });
+  await empty.page.waitForSelector('text=Votre panier ne contient aucun produit disponible');
+  await empty.page.click('#checkoutState button');
+  await ready(empty.page);
+});
+
+test('formulaire de commande sans débordement, du mobile à l’ordinateur', options, async t => {
+  for (const width of [320, 390, 768, 1024, 1440]) {
+    const { page } = await checkout(t, {}, { width, height: 800 });
+    await submit(page);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${width}px`);
+  }
+});
