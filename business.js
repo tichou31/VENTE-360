@@ -58,6 +58,8 @@ function sanitize(input,current){
     const p={id:id(x.id),sku:str(x.sku,50,true),name:str(x.name,120,true),category:id(x.category,true),supplierId:id(x.supplierId,true),supplier:str(x.supplier,120),description:str(x.description,500),cost:number(x.cost,10000000),price:number(x.price,10000000),vat:number(x.vat,100),stock:number(x.stock,1000000,true),min:number(x.min,1000000,true),variants:str(x.variants,300),status:enumValue(x.status,['Brouillon','Actif','Inactif']),photo:str(x.photo,200000)};
     if(p.category&&!cats.has(p.category)||p.supplierId&&!suppliers.has(p.supplierId))fail('Catégorie ou fournisseur introuvable.');
     if(p.photo&&!/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(p.photo))fail('Format de photo non autorisé.');
+    // Old V0.8 records and imports remain private unless an admin explicitly publishes.
+    p.published=x.published===undefined?false:bool(x.published);
     p.cost=Math.round(p.cost*100)/100;p.price=Math.round(p.price*100)/100;
     return p;
   });
@@ -176,6 +178,7 @@ export async function businessRoute(request,env,{json,readJson,activeSession,tok
   try{
     if(data.mode==='import'&&old.state.sales.length)fail('Une importation globale est bloquée après la première vente.');
     const next=path.endsWith('/sale')?createSale(data,old.state):sanitize(data.state,old.state);
+    if(data.mode==='import')for(const product of next.products)product.published=false;
     const guard=[user.id,await tokenHash(tokenFrom(request)),nowSeconds()];
     const saved=await persist(env.DB,old,next,administratorGuard,guard);
     if(!saved)return json({erreur:'Les données ou votre autorisation ont changé. Actualisez avant de réessayer.'},409);

@@ -1,3 +1,4 @@
+import { shopApi } from "./shop-api.js";
 import { businessRoute } from "./business.js";
 // Cloudflare Workers limits native PBKDF2 to 100,000 iterations.
 // Additional protection: a separate 256-bit server-side pepper (never in D1 or Git).
@@ -124,6 +125,7 @@ export default {
         return json({ erreur: "Service temporairement indisponible." }, 503);
       }
     }
+    if (path.startsWith("/api/shop/")) return shopApi(request, env);
     if (path === "/api/business" || path.startsWith("/api/business/")) {
       try { return await businessRoute(request, env, { json, readJson, activeSession, tokenFrom, tokenHash, administratorGuard, nowSeconds }); }
       catch (error) {
@@ -303,7 +305,7 @@ const PAGE_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "no-referrer",
-  "Content-Security-Policy": "default-src 'none'; script-src 'sha256-55nF4KmrrlZaPunFXYmrjxNofjlbyLJCCDgqtQALUrg=' 'sha256-Rp9pCUg0XattoW3ROnQShnAWqDhvUQvZEqpgaRTw96E=' 'sha256-5TBFh9/w/cLjeVRjiGG4OBX8MJM0J9Im+gV3VF+np8I=' 'sha256-Eh7o+rVVxk+2puyBVySBy4VclLwFDvNN5pp58OIe18E=' 'sha256-oq5JJ9rvagmP7ZlGOw9sFVx4kuggEU+8w/odrbw1s+k='; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'",
+  "Content-Security-Policy": "default-src 'none'; script-src 'sha256-55nF4KmrrlZaPunFXYmrjxNofjlbyLJCCDgqtQALUrg=' 'sha256-Rp9pCUg0XattoW3ROnQShnAWqDhvUQvZEqpgaRTw96E=' 'sha256-5TBFh9/w/cLjeVRjiGG4OBX8MJM0J9Im+gV3VF+np8I=' 'sha256-EN7jbOU6GeObuRJbxXYNnchksWF0OTE8qov/1onjwLc=' 'sha256-oq5JJ9rvagmP7ZlGOw9sFVx4kuggEU+8w/odrbw1s+k='; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'",
   "Permissions-Policy": "camera=(), microphone=(), geolocation=()"
 };
 const nowSeconds = () => Math.floor(Date.now() / 1000);
@@ -425,13 +427,17 @@ async function authRoute(request, env, path) {
   return json({ utilisateur: publicUser(row) }, 200, { "Set-Cookie": sessionCookie(token) });
 }
 function redirect(path) { return new Response(null, { status: 303, headers: { ...PAGE_HEADERS, Location: path } }); }
-async function asset(request, env, path) {
+const SHOP_HEADERS = {
+  ...PAGE_HEADERS,
+  "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'"
+};
+async function asset(request, env, path, policy = PAGE_HEADERS) {
   const url = new URL(request.url);
   url.pathname = path;
   url.search = "";
   const response = await env.ASSETS.fetch(new Request(url, { method: request.method }));
   const headers = new Headers(response.headers);
-  for (const [k,v] of Object.entries(PAGE_HEADERS)) headers.set(k,v);
+  for (const [k,v] of Object.entries(policy)) headers.set(k,v);
   // No conditional cache reuse when a different user signs in.
   headers.delete("ETag");
   headers.delete("Last-Modified");
@@ -439,6 +445,10 @@ async function asset(request, env, path) {
 }
 async function servePage(request, env, path) {
   if (!["GET", "HEAD"].includes(request.method)) return new Response("Méthode non autorisée", { status: 405, headers: PAGE_HEADERS });
+  if (["/shop", "/shop.html", "/shop.css", "/shop.js"].includes(path)) {
+    const target = path === "/shop" ? "/shop.html" : path;
+    return asset(request, env, target, SHOP_HEADERS);
+  }
   if (path === "/login" || path === "/login.html") {
     const user = await activeSession(request, env);
     if (user) return redirect("/");
