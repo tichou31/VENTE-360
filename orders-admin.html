@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VENTE 360 — Commandes web (test)</title>
+<style>
+:root{font:15px system-ui,sans-serif;background:#f5f6fb;color:#19233e}*{box-sizing:border-box}body{margin:0}header{background:#21183f;color:#fff;padding:19px max(16px,calc((100vw - 1100px)/2));display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header a{color:#fff;font-weight:700}main{max-width:1100px;margin:auto;padding:24px 16px}h1{margin-top:0;font-size:26px}h2{font-size:18px}button{font:inherit;background:#7138df;color:white;border:0;border-radius:8px;padding:10px 14px;cursor:pointer}button:disabled{opacity:.5;cursor:default}button.secondary{color:#5630b7;background:#eee9ff}button.danger{color:#a52a38;background:#ffe9eb}button:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid #a992ff;outline-offset:3px}.notice{padding:14px;background:#fff2d6;color:#745321;border-radius:9px}.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}.panel{background:white;border:1px solid #e5e7f1;border-radius:14px;margin:12px 0;padding:16px;overflow-wrap:anywhere}.meta{color:#586078}.pill{border-radius:20px;padding:5px 10px;background:#fff1d8;color:#805000;font-weight:650}.reviewed{background:#e7f6ed;color:#176c42}.cancelled{background:#ffe5e5;color:#aa2830}summary{cursor:pointer;font-weight:650;margin-top:12px}ul{padding-left:22px}li{margin:6px 0}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}#message{min-height:1.6em}#pagination{margin-top:18px}
+</style></head>
+<body><header><strong>VENTE 360</strong><a href="/">← Retour à la gestion</a></header>
+<main><div class="row"><h1>Commandes web (test)</h1><button id="refresh" type="button" class="secondary">Actualiser</button></div>
+<p class="notice">Simulation uniquement. Aucun paiement, aucune réservation de stock, aucune facture et aucune livraison réelle. Une commande « traitée » ne constitue pas une vente.</p>
+<p id="message" role="status" aria-live="polite"></p><section id="orders" aria-label="Commandes"></section>
+<div class="row" id="pagination" hidden><button type="button" id="prev" class="secondary">Précédent</button><span id="position"></span><button type="button" id="next" class="secondary">Suivant</button></div></main>
+<script>
+(()=>{'use strict';
+const $=id=>document.getElementById(id);
+const base='/api/admin/shop/orders',limit=25;
+let offset=0,busy=false;
+const euro=cents=>(cents/100).toLocaleString('fr-FR',{style:'currency',currency:'EUR'});
+const label={pending:'À traiter',reviewed:'Traitée',cancelled:'Annulée'};
+function el(tag,text,cls){const node=document.createElement(tag);if(text!==undefined)node.textContent=String(text);if(cls)node.className=cls;return node;}
+async function response(url,opts){
+ const r=await fetch(url,{cache:'no-store',...opts});
+ if(r.status===401){location.replace('/login');throw Error('Connexion requise.');}
+ const data=await r.json();if(!r.ok)throw Error(data.erreur||'Service indisponible.');return data;
+}
+function buttons(disabled){$('refresh').disabled=disabled;$('prev').disabled=disabled||offset===0;$('next').disabled=disabled||!$('next').dataset.more;for(const b of $('orders').querySelectorAll('button'))b.disabled=disabled;}
+function card(o){
+ const box=el('article',undefined,'panel'),head=el('div',undefined,'row');
+ head.append(el('h2',o.reference),el('span',label[o.status]||'État inconnu','pill '+o.status));box.append(head);
+ box.append(el('p',new Date(o.createdAt).toLocaleString('fr-FR')+' · '+euro(o.totalCents)+' TTC · '+(o.fulfillment.mode==='pickup'?'Retrait simulé':'Livraison simulée'),'meta'));
+ const details=el('details');details.append(el('summary','Détail de la commande'));
+ details.append(el('p',o.customer.firstName+' '+o.customer.lastName+' · '+o.customer.email));
+ const list=el('ul');for(const line of o.lines)list.append(el('li',line.quantity+' × '+line.name+' ('+line.sku+') — '+euro(line.subtotalCents)+' TTC'));
+ details.append(list);box.append(details);
+ const actions=el('div',undefined,'actions');
+ for(const [status,title,cls] of (o.status==='pending'?[['reviewed','Marquer traitée',''],['cancelled','Annuler la demande','danger']]:o.status==='reviewed'?[['cancelled','Annuler la demande','danger']]:[])){
+  const b=el('button',title,cls);b.type='button';b.addEventListener('click',()=>update(o,status));actions.append(b);
+ }
+ box.append(actions);return box;
+}
+async function load(){
+ if(busy)return;busy=true;buttons(true);$('message').textContent='Chargement…';
+ try{
+  const data=await response(base+'?limit='+limit+'&offset='+offset);
+  if(!Array.isArray(data.orders))throw Error('Réponse inattendue.');
+  if(!data.orders.length&&offset>0){offset=Math.max(0,offset-limit);busy=false;return load();}
+  $('orders').replaceChildren(...data.orders.map(card));
+  $('message').textContent=data.orders.length?'':'Aucune commande de test.';
+  $('next').dataset.more=data.hasMore?'1':'';
+  $('position').textContent='Page '+(offset/limit+1);
+  $('pagination').hidden=!(offset>0||data.hasMore);
+ }catch(e){$('orders').replaceChildren();$('pagination').hidden=true;$('message').textContent=e.message||'Service indisponible.';}
+ finally{busy=false;buttons(false);}
+}
+async function update(o,status){
+ if(busy||!confirm(status==='cancelled'?'Annuler cette demande de test ?':'Marquer cette demande comme traitée, sans créer de vente ?'))return;
+ busy=true;buttons(true);$('message').textContent='Mise à jour…';
+ try{await response(base+'/'+encodeURIComponent(o.orderId)+'/status',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({expectedStatus:o.status,status})});}
+ catch(e){busy=false;await load();$('message').textContent=e.message||'Actualisez avant de réessayer.';return;}
+ busy=false;await load();
+}
+$('refresh').addEventListener('click',load);$('prev').addEventListener('click',()=>{offset=Math.max(0,offset-limit);load();});$('next').addEventListener('click',()=>{offset+=limit;load();});
+load();
+})();
+</script></body></html>
