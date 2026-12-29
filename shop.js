@@ -465,7 +465,7 @@ function start() {
     $('checkoutOpen').disabled = !ordersOpen || !orderLines(cart, products).lines.length;
     $('checkoutOpen').textContent = ordersOpen ? 'Commander (test)' : 'Commande bientôt disponible';
     $('cartNote').textContent = ordersOpen
-      ? 'Environnement de test : aucune commande réelle, aucun paiement.'
+      ? 'Environnement de test — aucune commande réelle, aucun paiement.'
       : 'Panier de démonstration : aucune commande transmise, aucun paiement. Livraison non incluse.';
     if (route.view === 'checkout') renderCheckout();
   }
@@ -489,10 +489,10 @@ function start() {
     } catch { ordersOpen = false; }
     capabilitiesKnown = true;
     $('heroNote').textContent = ordersOpen
-      ? 'Parcourez le catalogue, composez votre panier et essayez la commande. Environnement de test : aucune commande réelle, aucun paiement.'
+      ? 'Parcourez le catalogue, composez votre panier et essayez la commande. Environnement de test — aucune commande réelle, aucun paiement.'
       : 'Parcourez le catalogue et composez votre panier. La boutique est en préparation : la commande en ligne n’est pas encore ouverte.';
     $('footNote').textContent = ordersOpen
-      ? 'Environnement de test : aucune commande réelle, aucun paiement. Votre panier reste enregistré sur cet appareil.'
+      ? 'Environnement de test — aucune commande réelle, aucun paiement. Votre panier reste enregistré sur cet appareil.'
       : 'Boutique en préparation : aucune commande n’est transmise et aucun paiement n’est demandé. Votre panier reste enregistré sur cet appareil.';
     renderCartSummary();
   }
