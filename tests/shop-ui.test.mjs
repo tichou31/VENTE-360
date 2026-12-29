@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { readProduct, safeImage, filterProducts, readCart, writeCart, cartTotal, addToCart, MAX_LINES, parseRoute, catalogueHash, formatPrice } from '../shop.js';
+import { readProduct, safeImage, filterProducts, readCart, writeCart, cartTotal, addToCart, MAX_LINES, parseRoute, catalogueHash, formatPrice, ordersEnabled, checkForm, orderLines, describeChanges, readOrder, attemptFate } from '../shop.js';
 
 const raw = { id: 'a', name: 'Écharpe', description: 'Laine', priceCents: 1999, currency: 'EUR', category: 'Mode', available: true, imageUrl: '/api/shop/image/a' };
 
@@ -62,4 +62,41 @@ test('aucun code en ligne, aucune ressource externe, aucune insertion HTML', () 
   assert.doesNotMatch(html, /<script(?![^>]*\ssrc=)/i);
   assert.doesNotMatch(read('shop.js'), /innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|https?:\/\//);
   assert.doesNotMatch(read('shop.css'), /@import|url\(/);
+});
+
+test('commandes désactivées sauf simulation explicitement ouverte', () => {
+  const open = { enabled: true, mode: 'simulation', currency: 'EUR' };
+  assert.equal(ordersEnabled(open), true);
+  for (const bad of [null, {}, { ...open, enabled: 'true' }, { ...open, enabled: false }, { ...open, mode: 'live' }, { ...open, currency: 'USD' }]) assert.equal(ordersEnabled(bad), false);
+});
+test('coordonnées fictives : contrôles et format transmis', () => {
+  const filled = { mode: 'shipping', firstName: ' Ana ', lastName: 'Test', email: 'ana@example.test' };
+  assert.deepEqual(checkForm(filled).data, { customer: { firstName: 'Ana', lastName: 'Test', email: 'ana@example.test' }, fulfillment: { mode: 'shipping' } });
+  assert.deepEqual(Object.keys(checkForm({}).errors).sort(), ['email', 'firstName', 'lastName', 'mode']);
+  for (const email of ['ana', 'ana@gmail.com', 'ana@example.test.fr', 'a b@example.test', 'ana@x@example.test', 'a'.repeat(120) + '@example.test']) assert.ok(checkForm({ ...filled, email }).errors.email, email);
+  assert.ok(checkForm({ ...filled, lastName: 'x'.repeat(81) }).errors.lastName);
+  assert.ok(checkForm({ ...filled, mode: 'delivery' }).errors.mode);
+});
+test('lignes commandables, écarts de catalogue et réponse contrôlée', () => {
+  const products = new Map([['a', { name: 'A', priceCents: 100, available: true }], ['b', { name: 'B', priceCents: 100, available: false }]]);
+  const { lines, skipped } = orderLines(new Map([['a', 2], ['b', 1], ['parti', 1]]), products);
+  assert.deepEqual(lines, [{ id: 'a', quantity: 2, name: 'A', unitPriceCents: 100 }]);
+  assert.equal(skipped, 2);
+  assert.deepEqual(describeChanges(lines, products), []);
+  assert.match(describeChanges(lines, new Map([['a', { name: 'A', priceCents: 150, available: true }]]))[0], /1,00.*1,50/);
+  assert.match(describeChanges(lines, new Map())[0], /plus disponible/);
+  const order = { orderId: 'x', reference: 'WEB-1', status: 'pending', totalCents: 200, currency: 'EUR', mode: 'simulation' };
+  assert.equal(readOrder(order).reference, 'WEB-1');
+  assert.deepEqual(readOrder(readOrder(order)), readOrder(order));
+  assert.equal(readOrder(order, 200).totalCents, 200);
+  assert.equal(readOrder(order, 201), null);
+  for (const bad of [null, {}, { ...order, reference: '<b>' }, { ...order, totalCents: 1.5 }, { ...order, mode: 'live' }]) assert.equal(readOrder(bad), null);
+});
+test('clé d’envoi : abandonnée seulement sur un refus certain, sans envoi incertain avant', () => {
+  for (const [status, code] of [[undefined], [200], [201], [408], [500], [503, 'UNAVAILABLE'], [409, 'IDEMPOTENCY_CONFLICT']])
+    for (const uncertain of [false, true]) assert.equal(attemptFate(status, code, uncertain), 'keep', `${status} ${code}`);
+  for (const [status, code] of [[409, 'CATALOG_CHANGED'], [429, 'RATE_LIMITED'], [400, 'INVALID_REQUEST'], [403, 'SIMULATION_DISABLED'], [403, 'ORIGIN_FORBIDDEN'], [404], [413, 'BODY_TOO_LARGE']]) {
+    assert.equal(attemptFate(status, code, false), 'drop');
+    assert.equal(attemptFate(status, code, true), 'keep');
+  }
 });

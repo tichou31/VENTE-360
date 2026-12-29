@@ -34,7 +34,7 @@
     <div class="wrap hero-row">
       <div>
         <h1>Trouvez ce qu’il vous faut</h1>
-        <p>Parcourez le catalogue et composez votre panier. La boutique est en préparation : la commande en ligne n’est pas encore ouverte.</p>
+        <p id="heroNote">Parcourez le catalogue et composez votre panier. La boutique est en préparation : la commande en ligne n’est pas encore ouverte.</p>
       </div>
       <svg class="hero-art" viewBox="0 0 420 300" aria-hidden="true">
         <ellipse cx="214" cy="268" rx="120" ry="14" fill="#0b1026"/>
@@ -81,13 +81,54 @@
   </section>
 
   <section class="wrap product" id="product" hidden></section>
+
+  <section class="wrap checkout" id="checkout" aria-labelledby="checkoutTitle" hidden>
+    <a class="back" id="checkoutBack" href="#/">← Continuer mes achats</a>
+    <h1 id="checkoutTitle" tabindex="-1">Votre commande</h1>
+    <p class="test-banner">Environnement de test — aucune commande réelle, aucun paiement.</p>
+    <div class="state" id="checkoutState" hidden></div>
+    <div class="checkout-grid" id="checkoutMain" hidden>
+      <form id="checkoutForm" method="post" novalidate>
+        <p class="test-banner pending" id="checkoutPending" role="status" hidden></p>
+        <div class="notice" id="checkoutError" role="alert" tabindex="-1" hidden></div>
+        <fieldset id="modes">
+          <legend>Livraison ou retrait</legend>
+          <label class="mode"><input type="radio" name="mode" value="pickup" required aria-describedby="e-mode">
+            <span><b>Retrait sur place</b><span class="small">Option simulée, sans rendez-vous réel</span></span></label>
+          <label class="mode"><input type="radio" name="mode" value="shipping" required aria-describedby="e-mode">
+            <span><b>Livraison</b><span class="small">Option simulée, sans adresse ni frais à ce stade</span></span></label>
+          <p class="error" id="e-mode" hidden></p>
+        </fieldset>
+        <fieldset>
+          <legend>Vos coordonnées</legend>
+          <p class="small intro">Un exemple fictif est déjà rempli. N’indiquez pas vos vraies coordonnées pendant les tests.</p>
+          <div class="fields">
+            <div class="field"><label for="f-firstName">Prénom</label>
+              <input id="f-firstName" name="firstName" value="Camille" autocomplete="off" maxlength="80" required aria-describedby="e-firstName"><p class="error" id="e-firstName" hidden></p></div>
+            <div class="field"><label for="f-lastName">Nom</label>
+              <input id="f-lastName" name="lastName" value="Exemple" autocomplete="off" maxlength="80" required aria-describedby="e-lastName"><p class="error" id="e-lastName" hidden></p></div>
+            <div class="field wide"><label for="f-email">Adresse e-mail fictive, en @example.test</label>
+              <input id="f-email" name="email" type="email" value="camille@example.test" autocomplete="off" maxlength="120" required aria-describedby="e-email"><p class="error" id="e-email" hidden></p></div>
+          </div>
+        </fieldset>
+        <button class="button send" id="checkoutSend" type="submit">Envoyer la commande de test</button>
+        <p class="small">Aucun produit n’est réservé et aucun paiement n’est demandé. Les coordonnées saisies ne sont pas gardées sur cet appareil.</p>
+      </form>
+      <aside class="recap" aria-labelledby="recapTitle">
+        <div class="recap-head"><h2 id="recapTitle">Récapitulatif</h2><button class="link" id="recapEdit" type="button">Modifier le panier</button></div>
+        <ul id="recapLines"></ul>
+        <p class="off" id="recapSkipped" hidden></p>
+        <dl id="recapTotals"></dl>
+      </aside>
+    </div>
+  </section>
   <noscript><p class="wrap state">Activez JavaScript pour consulter le catalogue.</p></noscript>
 </main>
 
 <footer class="foot">
   <div class="wrap">
     <strong>VENTE 360 Shop</strong>
-    <p>Boutique en préparation : aucune commande n’est transmise et aucun paiement n’est demandé. Votre panier reste enregistré sur cet appareil.</p>
+    <p id="footNote">Boutique en préparation : aucune commande n’est transmise et aucun paiement n’est demandé. Votre panier reste enregistré sur cet appareil.</p>
   </div>
 </footer>
 
@@ -99,8 +140,8 @@
   <div class="cart-body" id="cartBody"></div>
   <div class="cart-foot" id="cartFoot" hidden>
     <p class="total"><span id="totalLabel">Total TTC</span> <strong id="cartTotal"></strong></p>
-    <button class="button" type="button" disabled>Commande bientôt disponible</button>
-    <p class="small">Panier de démonstration : aucune commande transmise, aucun paiement. Livraison non incluse.</p>
+    <button class="button" id="checkoutOpen" type="button" disabled>Commande bientôt disponible</button>
+    <p class="small" id="cartNote">Panier de démonstration : aucune commande transmise, aucun paiement. Livraison non incluse.</p>
     <button class="link" id="cartClear" type="button">Vider le panier</button>
   </div>
 </dialog>
