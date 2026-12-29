@@ -3,6 +3,8 @@
 
 export const PAGE_SIZE = 24;
 export const MAX_QUANTITY = 10;
+export const MAX_LINES = 100;
+const IMAGE_PATH = /^\/api\/shop\/image\/[A-Za-z0-9_-]{1,100}$/;
 const MAX_PAGES = 200;
 const CART_KEY = 'vente360-shop-panier-v1';
 const NO_CATEGORY = 'Autres produits';
@@ -14,17 +16,11 @@ export const normalize = text => String(text ?? '').normalize('NFD').replace(/\p
 export const formatPrice = cents =>
   (cents / 100).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
 
-// Seules les images de même origine sont acceptées.
-export function safeImage(value, origin) {
-  if (typeof value !== 'string' || !value) return null;
-  try {
-    const url = new URL(value, origin + '/');
-    return url.origin === origin ? url.pathname + url.search : null;
-  } catch { return null; }
-}
+// Seul le chemin exact de l'API d'images est accepté, sans réinterprétation d'URL.
+export const safeImage = value => typeof value === 'string' && IMAGE_PATH.test(value) ? value : null;
 
 // Ne conserve que les champs du contrat ; un produit invalide est ignoré.
-export function readProduct(raw, origin) {
+export function readProduct(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const id = typeof raw.id === 'number' ? String(raw.id) : raw.id;
   if (typeof id !== 'string' || !id || typeof raw.name !== 'string' || !raw.name.trim()) return null;
@@ -36,7 +32,7 @@ export function readProduct(raw, origin) {
     priceCents: raw.priceCents,
     category: typeof raw.category === 'string' && raw.category.trim() ? raw.category.trim() : NO_CATEGORY,
     available: raw.available === true,
-    image: safeImage(raw.imageUrl, origin)
+    image: safeImage(raw.imageUrl)
   };
 }
 
@@ -59,12 +55,20 @@ export function readCart(text) {
   const cart = new Map();
   try {
     const rows = JSON.parse(text);
-    if (Array.isArray(rows)) for (const row of rows.slice(0, 100)) {
+    if (Array.isArray(rows)) for (const row of rows.slice(0, MAX_LINES)) {
       if (typeof row?.id === 'string' && row.id && Number.isInteger(row.quantity) && row.quantity > 0)
         cart.set(row.id, Math.min(row.quantity, MAX_QUANTITY));
     }
   } catch { /* panier illisible : on repart d'un panier vide */ }
   return cart;
+}
+
+// Ajoute au panier en respectant les limites ; renvoie 'ok', 'quantity' ou 'lines'.
+export function addToCart(cart, id, quantity) {
+  if (!cart.has(id) && cart.size >= MAX_LINES) return 'lines';
+  const wanted = (cart.get(id) || 0) + quantity;
+  cart.set(id, Math.min(wanted, MAX_QUANTITY));
+  return wanted > MAX_QUANTITY ? 'quantity' : 'ok';
 }
 
 export const writeCart = cart => JSON.stringify([...cart].map(([id, quantity]) => ({ id, quantity })));
@@ -103,7 +107,8 @@ function start() {
   const $ = id => document.getElementById(id);
   const products = new Map();      // id -> produit, dans l'ordre de l'API
   let status = 'loading';          // loading | ready | error
-  let nextOffset = 0;
+  let busy = false;                // un seul chargement à la fois
+  let epoch = 0;                   // change à chaque rechargement : périme tout le DOM déjà rendu
   let route = parseRoute(location.hash);
   let lastCatalogue = route.view === 'catalogue' ? catalogueHash(route) : '#/';
   let shown = PAGE_SIZE;
@@ -153,21 +158,28 @@ function start() {
 
   // La première page s'affiche dès réception ; les suivantes complètent
   // la recherche et les catégories, que l'API ne filtre pas elle-même.
+  // Chaque appel repart de zéro : rien n'est conservé d'une lecture précédente,
+  // car un prix, une disponibilité ou une publication a pu changer entre-temps.
   async function load() {
+    if (busy) return;
+    busy = true;
+    epoch++;
+    products.clear();
     status = 'loading';
     render();
+    let offset = 0;
     try {
       for (let page = 0; page < MAX_PAGES; page++) {
-        const response = await fetch(`/api/shop/catalog?limit=${PAGE_SIZE}&offset=${nextOffset}`,
+        const response = await fetch(`/api/shop/catalog?limit=${PAGE_SIZE}&offset=${offset}`,
           { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(15000) });
         if (!response.ok) throw new Error('HTTP ' + response.status);
         const data = await response.json();
         if (!Array.isArray(data?.products)) throw new Error('Réponse inattendue');
         for (const raw of data.products) {
-          const p = readProduct(raw, location.origin);
+          const p = readProduct(raw);
           if (p && !products.has(p.id)) products.set(p.id, p);
         }
-        nextOffset += data.products.length;
+        offset += data.products.length;
         if (data.hasMore !== true || !data.products.length) { status = 'ready'; break; }
         render();
       }
@@ -176,7 +188,14 @@ function start() {
       console.error('VENTE 360 Shop : catalogue indisponible', error?.message);
       status = 'error';
     }
+    busy = false;
     render();
+  }
+
+  // Le bouton cliqué disparaît pendant le chargement : le focus va au titre.
+  function retry() {
+    load();
+    (route.view === 'product' ? $('contenu') : $('catalogueTitle')).focus({ preventScroll: true });
   }
 
   function card(p) {
@@ -232,6 +251,7 @@ function start() {
     $('filters').hidden = !products.size;
     if (products.size) renderCategories();
     $('partialError').hidden = !(status === 'error' && products.size);
+    $('refresh').disabled = loading;
     $('resultCount').textContent = loading
       ? 'Chargement du catalogue…'
       : list.length ? `${list.length} produit${list.length > 1 ? 's' : ''}` : '';
@@ -239,11 +259,13 @@ function start() {
     const grid = $('grid');
     const waiting = loading && !visible.length;
     grid.setAttribute('aria-busy', String(waiting));
-    const key = waiting ? 'loading' : JSON.stringify(visible.map(p => p.id));
+    const key = waiting ? 'loading' : JSON.stringify([epoch, visible.map(p => p.id)]);
     if (grid.dataset.key !== key) {
       grid.dataset.key = key;
       // Les cartes déjà affichées sont réutilisées, sans recharger leur image.
-      const existing = new Map([...grid.querySelectorAll('.item')].map(el => [el.dataset.id, el]));
+      const reusable = grid.dataset.epoch === String(epoch);
+      const existing = new Map(reusable ? [...grid.querySelectorAll('.item')].map(el => [el.dataset.id, el]) : []);
+      grid.dataset.epoch = epoch;
       const focused = grid.contains(document.activeElement) ? document.activeElement : null;
       grid.replaceChildren(...(waiting
         ? Array.from({ length: 8 }, skeleton)
@@ -256,7 +278,7 @@ function start() {
     box.hidden = loading || visible.length > 0;
     if (box.hidden) return box.replaceChildren();
     if (!products.size && status === 'error') box.replaceChildren(...stateBox('Le catalogue ne répond pas',
-      'Vérifiez votre connexion, puis réessayez.', 'Réessayer', load));
+      'Vérifiez votre connexion, puis réessayez.', 'Réessayer', retry));
     else if (!products.size) box.replaceChildren(...stateBox('Aucun produit en ligne pour le moment',
       'Les produits apparaîtront ici dès leur publication.'));
     else if (filtering) box.replaceChildren(...stateBox('Aucun produit trouvé',
@@ -288,10 +310,10 @@ function start() {
     const box = $('product');
     const p = products.get(route.id);
     const related = p ? [...products.values()].filter(o => o.category === p.category && o.id !== p.id).slice(0, 4) : [];
-    const key = p ? JSON.stringify([p.id, related.map(o => o.id)]) : status;
+    const key = p ? JSON.stringify([epoch, p.id, related.map(o => o.id)]) : status;
     if (box.dataset.key === key) return;
     // Les pages suivantes du catalogue ne doivent compléter que les suggestions.
-    if (p && box.dataset.product === p.id) {
+    if (p && box.dataset.product === p.id && box.dataset.epoch === String(epoch)) {
       box.dataset.key = key;
       box.querySelector('.related')?.remove();
       if (related.length) box.append(relatedSection(related));
@@ -299,11 +321,12 @@ function start() {
     }
     box.dataset.key = key;
     box.dataset.product = p ? p.id : '';
+    box.dataset.epoch = epoch;
     const back = h('a', { class: 'back', href: lastCatalogue }, '← Retour au catalogue');
     if (!p) {
       const message = h('div', { class: 'state' });
       if (status === 'loading') message.append(h('p', { role: 'status' }, 'Chargement du produit…'));
-      else if (status === 'error') message.append(...stateBox('Le catalogue ne répond pas', 'Vérifiez votre connexion, puis réessayez.', 'Réessayer', load));
+      else if (status === 'error') message.append(...stateBox('Le catalogue ne répond pas', 'Vérifiez votre connexion, puis réessayez.', 'Réessayer', retry));
       else message.append(...stateBox('Ce produit n’est plus en ligne', 'Il a peut-être été retiré du catalogue.'));
       box.replaceChildren(back, message);
       return;
@@ -336,12 +359,13 @@ function start() {
   }
 
   function add(p, quantity) {
-    const before = cart.get(p.id) || 0;
-    const after = Math.min(before + quantity, MAX_QUANTITY);
-    if (after > before) { cart.set(p.id, after); saveCart(); }
-    toast(after === before + quantity
-      ? `Ajouté au panier : ${p.name}`
-      : `Quantité limitée à ${MAX_QUANTITY} par produit : ${p.name}`);
+    const result = addToCart(cart, p.id, quantity);
+    if (result !== 'lines') saveCart();
+    toast({
+      ok: `Ajouté au panier : ${p.name}`,
+      quantity: `Quantité limitée à ${MAX_QUANTITY} par produit : ${p.name}`,
+      lines: `Panier limité à ${MAX_LINES} produits différents : retirez-en un pour ajouter ${p.name}`
+    }[result]);
   }
 
   function setQuantity(id, quantity) {
@@ -451,7 +475,8 @@ function start() {
     render();
     $('grid').children[first]?.querySelector('a').focus();
   });
-  $('partialRetry').addEventListener('click', load);
+  $('partialRetry').addEventListener('click', retry);
+  $('refresh').addEventListener('click', load);
   $('cartOpen').addEventListener('click', () => { $('cart').showModal(); renderCart(); $('cartTitle').focus(); });
   $('cartClose').addEventListener('click', () => $('cart').close());
   $('cart').addEventListener('click', event => { if (event.target === $('cart')) $('cart').close(); });

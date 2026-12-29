@@ -118,11 +118,66 @@ test('chargement, catalogue vide, erreur puis nouvel essai, erreur partielle', o
   await partial.page.waitForFunction(() => document.querySelector('#resultCount').textContent === '60 produits');
 });
 
+test('nouvel essai : prix, retrait et décalage pris en compte, sans reste périmé', options, async t => {
+  const { page, server } = await open(t, { mock: { fail: offset => offset === 24 } });
+  await page.waitForSelector('#partialError:not([hidden])');
+  await page.click('[data-id=p1] button');
+  await page.click('[data-id=p2] button');
+  server.state.fail = () => false;
+  server.state.products = demoProducts.filter(p => p.id !== 'p2').map(p => p.id === 'p1' ? { ...p, priceCents: 100 } : p);
+  server.state.requests.length = 0;
+  await page.evaluate(() => { const b = document.querySelector('#partialRetry'); b.click(); b.click(); document.querySelector('#refresh').click(); });
+  await page.waitForFunction(() => document.querySelector('#resultCount').textContent === '59 produits');
+  assert.deepEqual(server.state.requests.filter(r => r.includes('catalog')).map(r => r.split('offset=')[1]), ['0', '24', '48']);
+  assert.match(await page.textContent('[data-id=p1] .price'), /^1,00/);
+  assert.equal(await page.locator('[data-id=p2]').count(), 0);
+  await page.click('#cartOpen');
+  assert.match(await page.textContent('#cartTotal'), /^1,00/);
+  assert.match(await page.textContent('#cartBody'), /Produit retiré du catalogue/);
+});
+
+test('actualisation : catalogue et fiche déjà affichés sont renouvelés', options, async t => {
+  const { page, server } = await open(t);
+  await ready(page);
+  await page.click('[data-id=p1] h3 a');
+  await page.waitForSelector('.sheet h1');
+  await page.goBack();
+  await page.waitForSelector('#catalogue:not([hidden])');
+  server.state.products = demoProducts.map(p => p.id === 'p1' ? { ...p, priceCents: 200, available: false } : p);
+  await page.click('#refresh');
+  await page.waitForFunction(() => /^2,00/.test(document.querySelector('[data-id=p1] .price')?.textContent));
+  assert.equal(await page.locator('#grid [data-id=p1] button').count(), 0);
+  await page.click('[data-id=p1] h3 a');
+  await page.waitForFunction(() => /^2,00/.test(document.querySelector('.sheet .price')?.textContent));
+  assert.equal(await page.locator('.sheet .buy').count(), 0);
+  // Rechargement lancé puis terminé pendant que la fiche est affichée : la grille masquée ne doit pas rester périmée.
+  await page.goBack();
+  await page.waitForSelector('#catalogue:not([hidden])');
+  server.state.delay = 150;
+  server.state.products = demoProducts;
+  await page.evaluate(() => { document.querySelector('#refresh').click(); location.hash = '#/produit/p1'; });
+  await page.waitForFunction(() => /^39,90/.test(document.querySelector('.sheet .price')?.textContent));
+  await page.goBack();
+  await page.waitForFunction(() => /^39,90/.test(document.querySelector('#grid [data-id=p1] .price')?.textContent));
+});
+
+test('panier plein : refus explicite, puis panier intact au rechargement', options, async t => {
+  const { page } = await open(t);
+  await page.evaluate(() => localStorage.setItem('vente360-shop-panier-v1',
+    JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ id: 'autre' + i, quantity: 1 })))));
+  await page.reload(); await ready(page);
+  await page.click('[data-id=p1] button');
+  assert.match(await page.textContent('#toast'), /limité à 100 produits différents/);
+  assert.equal(await page.textContent('#cartCount'), '100');
+  await page.reload();
+  assert.equal(await page.textContent('#cartCount'), '100');
+});
+
 test('les données du catalogue ne peuvent pas injecter de HTML', options, async t => {
   const attack = '<img src=x onerror="window.pirate=1"><script>window.pirate=1</script>';
   const { page, errors, server } = await open(t, { mock: { products: [
     { ...demoProducts[0], id: '"><b>x', name: attack, description: attack, category: attack, imageUrl: 'https://evil.example/x.png' },
-    { ...demoProducts[0], id: 'ok', imageUrl: '/absente.png' }] } });
+    { ...demoProducts[0], id: 'ok', imageUrl: '/api/shop/image/absente' }] } });
   await ready(page);
   assert.equal(await page.textContent('#grid .item h3'), attack);
   await page.click('#grid .item h3 a');
@@ -133,7 +188,7 @@ test('les données du catalogue ne peuvent pas injecter de HTML', options, async
   assert.equal(await page.textContent('#cart .line h3'), attack);
   assert.equal(await page.evaluate(() => window.pirate), undefined);
   assert.equal(await page.locator('main script, main img[src=x], #cart img').count(), 0);
-  assert.ok(server.state.requests.includes('/absente.png'));
+  assert.ok(server.state.requests.includes('/api/shop/image/absente'));
   assert.deepEqual(errors, []);
 });
 
