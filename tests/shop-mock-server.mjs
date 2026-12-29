@@ -44,7 +44,7 @@ function placeOrder(state, body) {
 
 export function createMock(options = {}) {
   // orders: null = commandes désactivées ; un tableau = simulation ouverte.
-  const state = { products: demoProducts, fail: () => false, delay: 0, requests: [], orders: null, posts: [], stock: {}, reply: null, ...options };
+  const state = { products: demoProducts, fail: () => false, delay: 0, requests: [], orders: null, posts: [], stock: {}, reply: null, capabilities: null, ...options };
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     state.requests.push(url.pathname + url.search);
@@ -62,8 +62,11 @@ export function createMock(options = {}) {
       if (state.fail(offset)) return send(503, 'application/json', '{"erreur":"test"}');
       return send(200, 'application/json', JSON.stringify({ products: state.products.slice(offset, offset + limit), hasMore: offset + limit < state.products.length }));
     }
-    if (url.pathname === '/api/shop/order-capabilities')
-      return send(200, 'application/json', JSON.stringify({ enabled: Boolean(state.orders), mode: 'simulation', currency: 'EUR' }));
+    if (url.pathname === '/api/shop/order-capabilities') {
+      const enabled = Boolean(state.orders);
+      await state.capabilities?.();
+      return send(200, 'application/json', JSON.stringify({ enabled, mode: 'simulation', currency: 'EUR' }));
+    }
     if (url.pathname === '/api/shop/orders' && req.method === 'POST') {
       let text = '';
       for await (const chunk of req) text += chunk;

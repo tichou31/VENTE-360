@@ -8,6 +8,8 @@ const IMAGE_PATH = /^\/api\/shop\/image\/[A-Za-z0-9_-]{1,100}$/;
 const MAX_PAGES = 200;
 const CART_KEY = 'vente360-shop-panier-v1';
 const ORDER_KEY = 'vente360-shop-derniere-commande-v1';
+const ATTEMPT_KEY = 'vente360-shop-envoi-incertain-v1';
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const NO_CATEGORY = 'Autres produits';
 
 /* ---------- Fonctions pures (testées dans tests/shop-ui.test.mjs) ---------- */
@@ -146,11 +148,23 @@ export function describeChanges(lines, products) {
   });
 }
 
-export function readOrder(raw) {
+// Le total du reçu doit être celui qui a été envoyé ; sinon l'issue de l'envoi est incertaine.
+export function readOrder(raw, expectedCents = raw?.totalCents) {
   if (!raw || raw.mode !== 'simulation' || raw.status !== 'pending' || raw.currency !== 'EUR') return null;
   if (typeof raw.reference !== 'string' || !/^WEB-[A-Za-z0-9_-]{1,60}$/.test(raw.reference)) return null;
-  if (!Number.isSafeInteger(raw.totalCents) || raw.totalCents < 0) return null;
+  if (!Number.isSafeInteger(raw.totalCents) || raw.totalCents < 0 || raw.totalCents !== expectedCents) return null;
   return { reference: raw.reference, status: raw.status, totalCents: raw.totalCents, currency: raw.currency, mode: raw.mode };
+}
+
+// Que devient la clé d'envoi (requestId) selon la réponse ?
+//   'drop' : issue certaine, le prochain envoi aura une nouvelle clé ;
+//   'keep' : la demande a pu être enregistrée, tout renvoi doit garder cette clé.
+// Si un envoi antérieur était déjà incertain, seuls les refus que l'API prononce après
+// avoir recherché la clé prouvent que rien n'a été enregistré.
+export function attemptFate(httpStatus, code, wasUncertain) {
+  if (!(httpStatus >= 400 && httpStatus < 500) || httpStatus === 408 || code === 'IDEMPOTENCY_CONFLICT') return 'keep';
+  if (!wasUncertain) return 'drop';
+  return code === 'CATALOG_CHANGED' || code === 'RATE_LIMITED' ? 'drop' : 'keep';
 }
 
 /* ---------- Interface ---------- */
@@ -168,7 +182,15 @@ function start() {
   let ordersOpen = false;          // simulation de commande activée par le serveur
   let capabilitiesKnown = false;
   let sending = false;
-  let attempt = null;              // { content, id } : même contenu renvoyé = même identifiant
+  let capabilitiesRead = 0;        // numéro de la dernière lecture : une réponse plus ancienne est ignorée
+  // Clé d'un envoi sans issue certaine. Seule cette valeur aléatoire est gardée dans l'onglet,
+  // jamais le contenu de la demande ni une empreinte.
+  let attempt = null;              // { id, uncertain }
+  let attemptStored = true;
+  try {
+    const id = sessionStorage.getItem(ATTEMPT_KEY);
+    if (UUID.test(id)) attempt = { id, uncertain: true };
+  } catch { attemptStored = false; }
   let cart;
   try { cart = readCart(localStorage.getItem(CART_KEY)); } catch { cart = new Map(); }
 
@@ -222,8 +244,8 @@ function start() {
     epoch++;
     products.clear();
     status = 'loading';
-    render();
     loadCapabilities();
+    render();
     let offset = 0;
     try {
       for (let page = 0; page < MAX_PAGES; page++) {
@@ -463,7 +485,7 @@ function start() {
     $('totalLabel').textContent = partial ? 'Total TTC provisoire' : 'Total TTC';
     $('cartTotal').textContent = formatPrice(cartTotal(cart, products));
     $('checkoutOpen').disabled = !ordersOpen || !orderLines(cart, products).lines.length;
-    $('checkoutOpen').textContent = ordersOpen ? 'Commander (test)' : 'Commande bientôt disponible';
+    $('checkoutOpen').textContent = ordersOpen ? 'Commander (test)' : !capabilitiesKnown ? 'Vérification…' : 'Commande bientôt disponible';
     $('cartNote').textContent = ordersOpen
       ? 'Environnement de test — aucune commande réelle, aucun paiement.'
       : 'Panier de démonstration : aucune commande transmise, aucun paiement. Livraison non incluse.';
@@ -483,10 +505,16 @@ function start() {
 
   // Sans réponse claire du serveur, la boutique reste une vitrine sans commande.
   async function loadCapabilities() {
+    const read = ++capabilitiesRead;
+    capabilitiesKnown = false;
+    ordersOpen = false;
+    let open = false;
     try {
-      const response = await fetch('/api/shop/order-capabilities', { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(15000) });
-      ordersOpen = response.ok && ordersEnabled(await response.json());
-    } catch { ordersOpen = false; }
+      const response = await fetch('/api/shop/order-capabilities', { cache: 'no-store', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(15000) });
+      open = response.ok && ordersEnabled(await response.json());
+    } catch { /* fermé par défaut */ }
+    if (read !== capabilitiesRead) return;
+    ordersOpen = open;
     capabilitiesKnown = true;
     $('heroNote').textContent = ordersOpen
       ? 'Parcourez le catalogue, composez votre panier et essayez la commande. Environnement de test — aucune commande réelle, aucun paiement.'
@@ -494,7 +522,7 @@ function start() {
     $('footNote').textContent = ordersOpen
       ? 'Environnement de test — aucune commande réelle, aucun paiement. Votre panier reste enregistré sur cet appareil.'
       : 'Boutique en préparation : aucune commande n’est transmise et aucun paiement n’est demandé. Votre panier reste enregistré sur cet appareil.';
-    renderCartSummary();
+    render();
   }
 
   const form = $('checkoutForm');
@@ -514,10 +542,18 @@ function start() {
     form.querySelector('[aria-invalid=true]')?.focus();
   }
 
-  function alertBox(...messages) {
-    $('checkoutError').hidden = !messages.length;
-    $('checkoutError').replaceChildren(h('div', {}, ...messages.map(message => h('p', {}, message))));
-    if (messages.length) $('checkoutError').focus();
+  function alertBox(...content) {
+    $('checkoutError').hidden = !content.length;
+    $('checkoutError').replaceChildren(h('div', {}, ...content.map(item => typeof item === 'string' ? h('p', {}, item) : item)));
+    if (content.length) $('checkoutError').focus();
+  }
+
+  function setAttempt(next) {
+    attempt = next;
+    try {
+      if (next) sessionStorage.setItem(ATTEMPT_KEY, next.id); else sessionStorage.removeItem(ATTEMPT_KEY);
+      attemptStored = true;
+    } catch { attemptStored = false; }
   }
 
   function renderCheckout() {
@@ -538,6 +574,10 @@ function start() {
     $('checkoutMain').hidden = Boolean(state);
     $('checkoutSend').disabled = waiting || sending;
     $('checkoutSend').textContent = sending ? 'Envoi en cours…' : 'Envoyer la commande de test';
+    $('checkoutPending').hidden = sending || !attempt?.uncertain;
+    $('checkoutPending').textContent = 'Un envoi précédent est resté sans confirmation : il a peut-être été enregistré. '
+      + 'Renvoyez la même commande de test, elle ne sera pas enregistrée deux fois.'
+      + (attemptStored ? '' : ' Ne rechargez pas cette page : votre navigateur ne permet pas de garder cette protection.');
     if (state || waiting) return;
 
     $('recapLines').replaceChildren(...lines.map(line => h('li', {},
@@ -563,8 +603,11 @@ function start() {
       lines: lines.map(({ id, quantity, unitPriceCents }) => ({ productId: id, quantity, expectedUnitCents: unitPriceCents })),
       ...data, expectedTotalCents: cartTotal(cart, products)
     };
-    const content = JSON.stringify(body);
-    if (attempt?.content !== content) attempt = { content, id: crypto.randomUUID() };
+    // Une clé incertaine sert à nouveau, même si la saisie a changé : le serveur signale alors
+    // l'écart au lieu d'enregistrer une seconde commande. Elle est gardée avant l'envoi, car la
+    // page peut être rechargée avant la réponse.
+    const wasUncertain = Boolean(attempt?.uncertain);
+    if (!attempt) setAttempt({ id: crypto.randomUUID(), uncertain: false });
     sending = true;
     renderCheckout();
     let response = null, answer = null;
@@ -576,14 +619,16 @@ function start() {
       answer = await response.json();
     } catch { /* réponse perdue ou illisible : traitée comme incertaine ci-dessous */ }
     sending = false;
-    const order = response?.ok ? readOrder(answer) : null;
+    const order = response?.ok ? readOrder(answer, body.expectedTotalCents) : null;
     if (order) return finish(order, lines);
+    if (attemptFate(response?.status, answer?.code, wasUncertain) === 'drop') setAttempt(null);
+    else attempt.uncertain = true;
     renderCheckout();
     await failed(response, answer, lines);
   }
 
   function finish(order, lines) {
-    attempt = null;
+    setAttempt(null);
     // Seul ce qui a été commandé quitte le panier : un ajout fait entre-temps est conservé.
     for (const { id, quantity } of lines) {
       const left = (cart.get(id) || 0) - quantity;
@@ -614,15 +659,17 @@ function start() {
       return load();
     }
     if (code === 'IDEMPOTENCY_CONFLICT') {
-      attempt = null;
-      return alertBox('Un envoi précédent portait des informations différentes. Vérifiez le récapitulatif, puis envoyez à nouveau.');
+      return alertBox('Votre envoi précédent a bien été enregistré, mais avec un contenu différent. La commande affichée ici n’a pas été enregistrée.',
+        'Envoyez-la seulement si vous voulez une seconde commande de test.',
+        h('button', { class: 'button quiet', type: 'button', onclick: () => { setAttempt(null); form.requestSubmit(); } },
+          'Envoyer une seconde commande de test'));
     }
     if (response?.status === 429)
       return alertBox('Trop d’envois rapprochés : la commande de test n’a pas été enregistrée. Patientez quelques minutes, puis réessayez.');
     if (response && response.status >= 400 && response.status < 500 && response.status !== 408)
       return alertBox('La commande de test a été refusée et n’a pas été enregistrée. Vérifiez les informations saisies, puis réessayez.');
     // Coupure, délai dépassé ou erreur serveur : la demande a pu être enregistrée.
-    alertBox('Nous n’avons pas reçu la confirmation. Envoyez à nouveau sans rien modifier : la même commande de test ne sera pas enregistrée deux fois.');
+    alertBox('Nous n’avons pas reçu la confirmation de la boutique.');
   }
 
   let lastOrder = null;
