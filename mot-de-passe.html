@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VENTE 360 — Mot de passe</title>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:#f4f2fa;color:#19233e;font:15px system-ui,sans-serif}.card{width:100%;max-width:460px;background:white;border-radius:20px;box-shadow:0 12px 40px #23143e12;overflow:hidden}.brand{padding:24px;text-align:center;background:linear-gradient(150deg,#111936,#2b154f);color:#fff;font-size:26px;font-weight:700}.brand span{color:#c19aff}main{padding:25px 30px 30px}h1{font-size:22px;margin:0 0 16px}label{display:block;font-weight:650;margin:15px 0 6px}input{width:100%;font:inherit;padding:12px;border:1px solid #d5d3e2;border-radius:8px}button{font:inherit;cursor:pointer;border:0;border-radius:8px;padding:12px 14px}button:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid #b69aff;outline-offset:3px}button[type=submit]{width:100%;margin-top:24px;background:#7035d8;color:white;font-weight:700}button:disabled{opacity:.6;cursor:wait}.row{display:flex;gap:12px;align-items:center;justify-content:space-between;margin-top:12px}.row button{background:#f1edf9;color:#6531b7}.row a{color:#6531b7}p{line-height:1.55}.note{font-size:13px;color:#66677b}#message{font-size:14px;color:#9b2844}
+</style></head>
+<body><div class="card"><header class="brand">VENTE <span>360</span></header><main><h1>Modifier mon mot de passe</h1><p id="instruction" class="note">Choisissez un mot de passe personnel d’au moins 12 caractères.</p>
+<form id="passwordForm" hidden>
+<label for="currentPassword">Mot de passe actuel ou provisoire</label><input id="currentPassword" type="password" autocomplete="current-password" maxlength="128" required>
+<label for="newPassword">Nouveau mot de passe</label><input id="newPassword" type="password" autocomplete="new-password" minlength="12" maxlength="128" required>
+<label for="confirmation">Confirmer le nouveau mot de passe</label><input id="confirmation" type="password" autocomplete="new-password" minlength="12" maxlength="128" required>
+<button id="submit" type="submit">Enregistrer mon mot de passe</button></form>
+<p id="message" role="status" aria-live="polite"></p><div class="row"><a id="back" href="/" hidden>Retour</a><button type="button" id="logout">Déconnexion</button></div></main></div>
+<script>
+const form=document.getElementById("passwordForm"), message=document.getElementById("message"), submit=document.getElementById("submit");
+const current=document.getElementById("currentPassword"), next=document.getElementById("newPassword"), confirmation=document.getElementById("confirmation");
+async function check(){
+  try{
+    const r=await fetch("/api/auth/session",{cache:"no-store"});
+    if(r.status===401){location.replace("/login");return;}
+    if(!r.ok)throw Error();
+    const {utilisateur:u}=await r.json();
+    document.getElementById("back").hidden=!!u.mot_de_passe_a_modifier;
+    if(u.mot_de_passe_a_modifier)document.getElementById("instruction").textContent="Pour accéder à VENTE 360, remplacez le mot de passe provisoire par votre mot de passe personnel.";
+    form.hidden=false;
+  }catch{message.textContent="Session indisponible. Rechargez la page.";}
+}
+form.addEventListener("submit",async e=>{
+  e.preventDefault();
+  if(next.value!==confirmation.value){message.textContent="Les deux nouveaux mots de passe sont différents.";return;}
+  if(next.value===current.value){message.textContent="Choisissez un mot de passe différent.";return;}
+  submit.disabled=true;message.textContent="Enregistrement en cours…";
+  try{
+    const r=await fetch("/api/auth/changer-mot-de-passe",{method:"POST",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({currentPassword:current.value,newPassword:next.value})});
+    const result=await r.json();
+    if(!r.ok){message.textContent=result.erreur||"Modification impossible.";return;}
+    form.reset();form.hidden=true;message.textContent="Mot de passe enregistré. Reconnectez-vous avec votre nouveau mot de passe.";
+    location.replace("/login?mot-de-passe=modifie");
+  }catch{message.textContent="Impossible de contacter le serveur.";}finally{submit.disabled=false;current.value="";next.value="";confirmation.value="";}
+});
+document.getElementById("logout").addEventListener("click",async()=>{
+  try{const r=await fetch("/api/auth/logout",{method:"POST",cache:"no-store"});if(!r.ok)throw Error();location.replace("/login");}
+  catch{message.textContent="Déconnexion non confirmée. Réessayez.";}
+});
+window.addEventListener("pagehide",()=>{form.reset();form.hidden=true;});
+window.addEventListener("pageshow",check);
+</script></body></html>
